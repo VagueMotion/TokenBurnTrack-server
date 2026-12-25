@@ -11,12 +11,11 @@ use crate::auth;
 use crate::model::{Push, Session};
 
 pub const DB_FILE: &str = "sync.sqlite";
-const SCHEMA_VERSION: i64 = 1;
 const WEB_SESSION: SignedDuration = SignedDuration::from_hours(12);
 
 /// `record.seq` is AUTOINCREMENT, so a number is never used twice. A changed record is
 /// stored again under a new number, which puts it in front of every client's cursor.
-const SCHEMA: &str = "
+const SCHEMA_V1: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 
 CREATE TABLE account (
@@ -43,6 +42,47 @@ CREATE TABLE record (
 );
 CREATE INDEX ix_record_device ON record(device_id, kind);
 ";
+
+type Migration = fn(&Transaction) -> anyhow::Result<()>;
+
+/// The data version is the number of these steps a database has been through, stored in
+/// `PRAGMA user_version`. To change the stored data, add a step at the end. Never edit a
+/// released step: existing databases will not run it again.
+const MIGRATIONS: &[Migration] = &[create_v1];
+
+fn create_v1(tx: &Transaction) -> anyhow::Result<()> {
+    tx.execute_batch(SCHEMA_V1)?;
+    tx.execute(
+        "INSERT INTO meta(key, value) VALUES ('server_id', ?1)",
+        [auth::new_server_id()?],
+    )?;
+    Ok(())
+}
+
+/// Runs the steps the database has not been through yet. All of them succeed or the
+/// database stays as it was.
+fn migrate(conn: &mut Connection, steps: &[Migration]) -> anyhow::Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let from: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let Some(pending) = usize::try_from(from).ok().and_then(|v| steps.get(v..)) else {
+        anyhow::bail!(
+            "the data has version {from}, but this server only supports up to {}; update the server",
+            steps.len()
+        );
+    };
+    if pending.is_empty() {
+        return Ok(());
+    }
+    for (version, step) in (from + 1..).zip(pending) {
+        step(&tx).with_context(|| format!("cannot migrate the data to version {version}"))?;
+    }
+    tx.pragma_update(None, "user_version", steps.len() as i64)?;
+    tx.commit()?;
+    if from > 0 {
+        println!("Data migrated from version {from} to {}.", steps.len());
+    }
+    Ok(())
+}
 
 pub struct Db {
     conn: Connection,
@@ -112,20 +152,7 @@ impl Db {
             .with_context(|| format!("cannot write to {}", path.display()))?;
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")?;
 
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-            0 => {
-                tx.execute_batch(SCHEMA)?;
-                tx.execute(
-                    "INSERT INTO meta(key, value) VALUES ('server_id', ?1)",
-                    [auth::new_server_id()?],
-                )?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
-            SCHEMA_VERSION => {}
-            v => anyhow::bail!("database version {v} is newer than this server supports"),
-        }
-        tx.commit()?;
+        migrate(&mut conn, MIGRATIONS)?;
         Ok(Db { conn })
     }
 
@@ -447,5 +474,92 @@ impl Db {
             messages: count("message")?,
             devices,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add_column(tx: &Transaction) -> anyhow::Result<()> {
+        Ok(tx.execute_batch("ALTER TABLE device ADD COLUMN os TEXT NOT NULL DEFAULT 'unknown'")?)
+    }
+
+    fn rewrite_records(tx: &Transaction) -> anyhow::Result<()> {
+        tx.execute(
+            "UPDATE record SET data = json_set(data, '$.title', 'migrated')",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn fail(tx: &Transaction) -> anyhow::Result<()> {
+        tx.execute("DELETE FROM record", [])?;
+        anyhow::bail!("broken step")
+    }
+
+    fn version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn text(conn: &Connection, sql: &str) -> String {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// A version 1 database file with one device and one record.
+    fn v1(dir: &Path) -> Connection {
+        let mut conn = Connection::open(dir.join(DB_FILE)).unwrap();
+        migrate(&mut conn, &[create_v1]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO device(id, name, created_at) VALUES (1, 'pc', 'now');
+             INSERT INTO record(kind, harness, parent, key, device_id, data)
+             VALUES ('session', 'h', '', 's1', 1, '{\"title\":\"old\"}');",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn old_data_is_migrated_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = v1(dir.path());
+        let server_id = "SELECT value FROM meta WHERE key = 'server_id'";
+        let id = text(&conn, server_id);
+
+        // Running `add_column` a second time would fail.
+        for _ in 0..2 {
+            migrate(&mut conn, &[create_v1, add_column, rewrite_records]).unwrap();
+            assert_eq!(version(&conn), 3);
+        }
+        assert_eq!(text(&conn, "SELECT os FROM device"), "unknown");
+        assert_eq!(
+            text(&conn, "SELECT data FROM record"),
+            r#"{"title":"migrated"}"#
+        );
+        assert_eq!(text(&conn, server_id), id);
+    }
+
+    #[test]
+    fn failed_migration_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = v1(dir.path());
+        let err = migrate(&mut conn, &[create_v1, add_column, fail]).unwrap_err();
+        assert!(err.to_string().contains("version 3"), "{err}");
+        assert_eq!(version(&conn), 1);
+        assert_eq!(text(&conn, "SELECT data FROM record"), r#"{"title":"old"}"#);
+        // The step before the failed one was undone too, so both can run again.
+        migrate(&mut conn, &[create_v1, add_column]).unwrap();
+        assert_eq!(version(&conn), 2);
+    }
+
+    #[test]
+    fn newer_data_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = v1(dir.path());
+        conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)
+            .unwrap();
+        let err = Db::open(dir.path()).err().unwrap();
+        assert!(err.to_string().contains("update the server"), "{err}");
     }
 }

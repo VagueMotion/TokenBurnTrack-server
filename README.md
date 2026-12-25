@@ -30,6 +30,8 @@ username and password. The code works once.
   the login, logs out every PC and prints a new setup code. Synced data stays.
 - **Back up:** run `docker compose stop`, copy the `data` volume, then run
   `docker compose start`.
+- **Update:** back up, then run `docker compose up -d --build` with the new code. Stored
+  data is migrated on start. An older server cannot open migrated data.
 - **Bind mount instead of a volume:** the container runs as user 10001, so run
   `chown 10001:10001` on the directory first.
 

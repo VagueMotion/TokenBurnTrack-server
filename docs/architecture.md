@@ -66,6 +66,11 @@ sequenceDiagram
   remembers the last one it has seen. Writes go through one connection in one
   transaction, so a client can never skip a record that was still being written.
 - **SQLite.** One user and a few PCs need no database server. It is one file to back up.
+- **Data version.** The database stores the version of its data (`PRAGMA user_version`,
+  now 1). On start the server brings older data up to its own version in one transaction,
+  and refuses data from a newer server. To change what is stored, add a step at the end of
+  `MIGRATIONS` in `src/db.rs`. If a step changes records the PCs have already pulled, it
+  must also give them a new `seq`, or the PCs will not see the change.
 - **`scratch` image.** The binary is static, so the image has no shell, package manager or
   libc to patch. The binary also does its own health check.
 - **One login.** The server belongs to one person. The login is created in the browser on
