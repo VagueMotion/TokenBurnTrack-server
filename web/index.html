@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TokenBurnTrack Sync</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>TokenBurnTrack Sync</h1>
+  <p id="message" role="status"></p>
+
+  <form id="setup" hidden>
+    <h2>Create your login</h2>
+    <p>The setup code is in the server log: <code>docker compose logs</code></p>
+    <label>Setup code <input name="setup_code" autocomplete="off" required></label>
+    <label>Username <input name="username" autocomplete="username" maxlength="64" required></label>
+    <label>Password <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>Repeat password <input name="repeat" type="password" autocomplete="new-password" required></label>
+    <button>Create login</button>
+  </form>
+
+  <form id="login" hidden>
+    <h2>Log in</h2>
+    <label>Username <input name="username" autocomplete="username" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    <button>Log in</button>
+  </form>
+
+  <section id="home" hidden>
+    <p id="totals"></p>
+    <h2>Devices</h2>
+    <p id="no-devices">No PC has logged in yet.</p>
+    <table id="devices">
+      <thead><tr><th>Name</th><th>Events</th><th>Last seen</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <form id="password">
+      <h2>Change password</h2>
+      <p>This logs out every PC and browser except this one.</p>
+      <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+      <label>New password <input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
+      <button>Change password</button>
+    </form>
+    <button id="logout" class="plain">Log out</button>
+  </section>
+</main>
+</body>
+</html>

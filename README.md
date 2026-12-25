@@ -1,0 +1,60 @@
+# TokenBurnTrack Server
+
+Self-hosted sync server for [TokenBurnTrack](https://github.com/VagueMotion/TokenBurnTrack).
+It holds the usage data of your PCs and passes it between them. Written in Rust, runs as a
+single static binary in an empty Docker image, stores everything in one SQLite file.
+
+> [!NOTE]
+> The desktop app cannot talk to the server yet. The sync client is the next step, see the
+> [plan](docs/architecture.md#implementation-plan).
+
+## Run
+
+```sh
+docker compose up -d --build
+docker compose logs
+```
+
+The log shows a **setup code**. Open `http://<server>:8080`, enter the code and choose your
+username and password. The code works once.
+
+> [!WARNING]
+> The server speaks plain HTTP, so the password and tokens can be read on the way. Outside
+> a network you trust, put it behind a reverse proxy with HTTPS (Caddy, Traefik, nginx) or
+> a VPN, and publish the port only to that proxy: `"127.0.0.1:8080:8080"` in `compose.yaml`.
+
+## Manage
+
+- **Log out a PC or change the password:** on the web page.
+- **Forgot the password:** `docker compose exec sync /tbt-sync-server reset-login` removes
+  the login, logs out every PC and prints a new setup code. Synced data stays.
+- **Back up:** run `docker compose stop`, copy the `data` volume, then run
+  `docker compose start`.
+- **Bind mount instead of a volume:** the container runs as user 10001, so run
+  `chown 10001:10001` on the directory first.
+
+| Variable | Default | |
+|---|---|---|
+| `TBT_SYNC_ADDR` | `0.0.0.0:8080` | listen address |
+| `TBT_SYNC_DATA` | `/data` | data directory |
+
+## What is stored
+
+Sessions (title, project path, git branch, times), one record per API call (time, provider,
+model, token counts, reported cost) and message metadata. Message text is stored only if a
+client sends previews. The data is not encrypted on disk, so whoever runs the server can
+read it.
+
+## Develop
+
+```sh
+cargo test
+TBT_SYNC_DATA=./data TBT_SYNC_ADDR=127.0.0.1:8080 cargo run
+```
+
+- [Architecture, with diagrams](docs/architecture.md)
+- [API](docs/api.md)
+
+## License
+
+GPL-3.0-or-later, like TokenBurnTrack. See [LICENSE](LICENSE).

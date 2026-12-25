@@ -1,0 +1,451 @@
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::Context;
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Serialize;
+use serde_json::value::RawValue;
+
+use crate::auth;
+use crate::model::{Push, Session};
+
+pub const DB_FILE: &str = "sync.sqlite";
+const SCHEMA_VERSION: i64 = 1;
+const WEB_SESSION: SignedDuration = SignedDuration::from_hours(12);
+
+/// `record.seq` is AUTOINCREMENT, so a number is never used twice. A changed record is
+/// stored again under a new number, which puts it in front of every client's cursor.
+const SCHEMA: &str = "
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+
+CREATE TABLE account (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  username TEXT NOT NULL, password_hash TEXT NOT NULL
+);
+
+CREATE TABLE device (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL, last_seen TEXT
+);
+
+CREATE TABLE token (
+  hash TEXT PRIMARY KEY, device_id INTEGER REFERENCES device(id),
+  created_at INTEGER NOT NULL, expires_at INTEGER
+) WITHOUT ROWID;
+
+CREATE TABLE record (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL, harness TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL,
+  device_id INTEGER NOT NULL REFERENCES device(id),
+  data TEXT NOT NULL,
+  UNIQUE (kind, harness, parent, key)
+);
+CREATE INDEX ix_record_device ON record(device_id, kind);
+";
+
+pub struct Db {
+    conn: Connection,
+}
+
+#[derive(Debug, Clone)]
+pub struct Identity {
+    pub token_hash: String,
+    /// `None` for a browser session.
+    pub device: Option<i64>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Pushed {
+    pub sessions: usize,
+    pub events: usize,
+    pub messages: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Record {
+    pub seq: i64,
+    pub kind: String,
+    pub device: String,
+    pub data: Box<RawValue>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Changes {
+    pub server_id: String,
+    pub records: Vec<Record>,
+    pub next: i64,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Device {
+    pub id: i64,
+    pub name: String,
+    pub created_at: String,
+    pub last_seen: Option<String>,
+    pub events: i64,
+    /// False once revoked. Its records stay.
+    pub active: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Status {
+    pub server_id: String,
+    pub username: String,
+    pub seq: i64,
+    pub sessions: i64,
+    pub events: i64,
+    pub messages: i64,
+    pub devices: Vec<Device>,
+}
+
+impl Db {
+    pub fn open(data_dir: &Path) -> anyhow::Result<Db> {
+        std::fs::create_dir_all(data_dir)
+            .with_context(|| format!("cannot create {}", data_dir.display()))?;
+        let path = data_dir.join(DB_FILE);
+        let mut conn = Connection::open(&path)
+            .with_context(|| format!("cannot open {} (is it writable?)", path.display()))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
+            .with_context(|| format!("cannot write to {}", path.display()))?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")?;
+
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
+            0 => {
+                tx.execute_batch(SCHEMA)?;
+                tx.execute(
+                    "INSERT INTO meta(key, value) VALUES ('server_id', ?1)",
+                    [auth::new_server_id()?],
+                )?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            SCHEMA_VERSION => {}
+            v => anyhow::bail!("database version {v} is newer than this server supports"),
+        }
+        tx.commit()?;
+        Ok(Db { conn })
+    }
+
+    pub fn ping(&self) -> anyhow::Result<()> {
+        self.conn
+            .query_row("SELECT 1 FROM meta LIMIT 1", [], |_| Ok(()))?;
+        Ok(())
+    }
+
+    fn write(&mut self) -> anyhow::Result<Transaction<'_>> {
+        Ok(self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+
+    // Account
+
+    pub fn account(&self) -> anyhow::Result<Option<(String, String)>> {
+        Ok(self
+            .conn
+            .query_row("SELECT username, password_hash FROM account", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?)
+    }
+
+    /// Replaces the setup code. Only its hash is stored.
+    pub fn new_setup_code(&mut self) -> anyhow::Result<String> {
+        let code = auth::new_setup_code()?;
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('setup_code', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [auth::hash_secret(&code)],
+        )?;
+        Ok(code)
+    }
+
+    pub fn setup_code_matches(&self, code: &str) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'setup_code' AND value = ?1)",
+            [auth::hash_secret(code.trim())],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Returns false when an account already exists.
+    pub fn create_account(&mut self, username: &str, password_hash: &str) -> anyhow::Result<bool> {
+        let tx = self.write()?;
+        let created = tx.execute(
+            "INSERT INTO account(id, username, password_hash) VALUES (1, ?1, ?2)
+             ON CONFLICT DO NOTHING",
+            [username, password_hash],
+        )? == 1;
+        if created {
+            tx.execute("DELETE FROM meta WHERE key = 'setup_code'", [])?;
+        }
+        tx.commit()?;
+        Ok(created)
+    }
+
+    /// Changes the password and signs out everything except `keep`.
+    pub fn set_password(&mut self, password_hash: &str, keep: &str) -> anyhow::Result<()> {
+        let tx = self.write()?;
+        tx.execute("UPDATE account SET password_hash = ?1", [password_hash])?;
+        tx.execute("DELETE FROM token WHERE hash != ?1", [keep])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Removes the login and every token. Synced data stays.
+    pub fn reset_account(&mut self) -> anyhow::Result<()> {
+        let tx = self.write()?;
+        tx.execute("DELETE FROM account", [])?;
+        tx.execute("DELETE FROM token", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // Tokens and devices
+
+    /// Issues a token. With a device name it lasts until revoked, without one it is a
+    /// browser session that expires. `verified_hash` is the password hash the caller
+    /// checked: if the password changed meanwhile, no token is issued.
+    pub fn issue_token(
+        &mut self,
+        device: Option<&str>,
+        verified_hash: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let token = auth::new_token()?;
+        let now = Timestamp::now();
+        let tx = self.write()?;
+        let current: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM account WHERE password_hash = ?1)",
+            [verified_hash],
+            |r| r.get(0),
+        )?;
+        if !current {
+            return Ok(None);
+        }
+        tx.execute(
+            "DELETE FROM token WHERE expires_at <= ?1",
+            [now.as_second()],
+        )?;
+        let device_id: Option<i64> = match device {
+            Some(name) => Some(tx.query_row(
+                "INSERT INTO device(name, created_at) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET name = excluded.name RETURNING id",
+                [name, &now.to_string()],
+                |r| r.get(0),
+            )?),
+            None => None,
+        };
+        let expires = device_id.is_none().then(|| (now + WEB_SESSION).as_second());
+        tx.execute(
+            "INSERT INTO token(hash, device_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                auth::hash_secret(&token),
+                device_id,
+                now.as_second(),
+                expires
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(token))
+    }
+
+    pub fn authenticate(&mut self, token: &str) -> anyhow::Result<Option<Identity>> {
+        let token_hash = auth::hash_secret(token);
+        let now = Timestamp::now();
+        let device: Option<Option<i64>> = self
+            .conn
+            .prepare_cached(
+                "SELECT device_id FROM token
+                 WHERE hash = ?1 AND (expires_at IS NULL OR expires_at > ?2)",
+            )?
+            .query_row(params![token_hash, now.as_second()], |r| r.get(0))
+            .optional()?;
+        let Some(device) = device else {
+            return Ok(None);
+        };
+        if let Some(id) = device {
+            self.conn
+                .prepare_cached("UPDATE device SET last_seen = ?2 WHERE id = ?1")?
+                .execute(params![id, now.to_string()])?;
+        }
+        Ok(Some(Identity { token_hash, device }))
+    }
+
+    pub fn delete_token(&mut self, hash: &str) -> anyhow::Result<()> {
+        self.conn
+            .execute("DELETE FROM token WHERE hash = ?1", [hash])?;
+        Ok(())
+    }
+
+    /// Signs a device out. Returns false when there is no such device.
+    pub fn revoke_device(&mut self, id: i64) -> anyhow::Result<bool> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM device WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        self.conn
+            .execute("DELETE FROM token WHERE device_id = ?1", [id])?;
+        Ok(exists)
+    }
+
+    // Sync
+
+    /// Stores what is new, in one transaction. Events and messages never change once
+    /// stored; sessions are merged. Pushing the same data again changes nothing.
+    pub fn push(&mut self, device: i64, push: Push) -> anyhow::Result<Pushed> {
+        let tx = self.write()?;
+        let mut done = Pushed::default();
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO record(kind, harness, parent, key, device_id, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(kind, harness, parent, key) DO NOTHING",
+            )?;
+            let mut find = tx.prepare_cached(
+                "SELECT seq, device_id, data FROM record
+                 WHERE kind = 'session' AND harness = ?1 AND parent = '' AND key = ?2",
+            )?;
+            let mut delete = tx.prepare_cached("DELETE FROM record WHERE seq = ?1")?;
+
+            for s in push.sessions {
+                let old: Option<(i64, i64, String)> = find
+                    .query_row([&s.harness, &s.ext_id], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })
+                    .optional()?;
+                // The session keeps the device that sent it first.
+                let (owner, merged) = match old {
+                    Some((seq, owner, data)) => {
+                        let old: Session = serde_json::from_str(&data)?;
+                        let merged = old.clone().merge(s);
+                        if merged == old {
+                            continue;
+                        }
+                        delete.execute([seq])?;
+                        (owner, merged)
+                    }
+                    None => (device, s),
+                };
+                insert.execute(params![
+                    "session",
+                    merged.harness,
+                    "",
+                    merged.ext_id,
+                    owner,
+                    serde_json::to_string(&merged)?
+                ])?;
+                done.sessions += 1;
+            }
+            for e in &push.events {
+                done.events += insert.execute(params![
+                    "event",
+                    e.harness,
+                    "",
+                    e.dedup_key,
+                    device,
+                    serde_json::to_string(e)?
+                ])?;
+            }
+            for m in &push.messages {
+                done.messages += insert.execute(params![
+                    "message",
+                    m.harness,
+                    m.session_ext_id,
+                    m.key,
+                    device,
+                    serde_json::to_string(m)?
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(done)
+    }
+
+    fn server_id(&self) -> anyhow::Result<String> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'server_id'", [], |r| {
+                r.get(0)
+            })?)
+    }
+
+    fn seq(&self) -> anyhow::Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM record", [], |r| r.get(0))?)
+    }
+
+    /// Records after `since`, oldest first. `None` when `since` is ahead of the server,
+    /// which happens after a backup was restored.
+    pub fn changes(&self, since: i64, limit: usize) -> anyhow::Result<Option<Changes>> {
+        if since > self.seq()? {
+            return Ok(None);
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT r.seq, r.kind, d.name, r.data FROM record r JOIN device d ON d.id = r.device_id
+             WHERE r.seq > ?1 ORDER BY r.seq LIMIT ?2",
+        )?;
+        let mut rows = stmt.query(params![since, limit as i64 + 1])?;
+        let mut records = Vec::new();
+        let mut has_more = false;
+        while let Some(r) = rows.next()? {
+            if records.len() == limit {
+                has_more = true;
+                break;
+            }
+            records.push(Record {
+                seq: r.get(0)?,
+                kind: r.get(1)?,
+                device: r.get(2)?,
+                data: RawValue::from_string(r.get(3)?)?,
+            });
+        }
+        Ok(Some(Changes {
+            server_id: self.server_id()?,
+            next: records.last().map_or(since, |r| r.seq),
+            records,
+            has_more,
+        }))
+    }
+
+    pub fn status(&self) -> anyhow::Result<Status> {
+        let count = |kind: &str| {
+            self.conn
+                .query_row("SELECT COUNT(*) FROM record WHERE kind = ?1", [kind], |r| {
+                    r.get(0)
+                })
+        };
+        let devices = self
+            .conn
+            .prepare_cached(
+                "SELECT d.id, d.name, d.created_at, d.last_seen,
+                        (SELECT COUNT(*) FROM record r WHERE r.device_id = d.id AND r.kind = 'event'),
+                        EXISTS (SELECT 1 FROM token t WHERE t.device_id = d.id)
+                 FROM device d ORDER BY d.name",
+            )?
+            .query_map([], |r| {
+                Ok(Device {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    created_at: r.get(2)?,
+                    last_seen: r.get(3)?,
+                    events: r.get(4)?,
+                    active: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Status {
+            server_id: self.server_id()?,
+            username: self.account()?.map(|a| a.0).unwrap_or_default(),
+            seq: self.seq()?,
+            sessions: count("session")?,
+            events: count("event")?,
+            messages: count("message")?,
+            devices,
+        })
+    }
+}

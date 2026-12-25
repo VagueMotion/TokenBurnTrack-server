@@ -1,0 +1,364 @@
+use std::io::Write;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tbt_sync_server::api::{App, MAX_BODY, router};
+use tbt_sync_server::db::Db;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const PASSWORD: &str = "correct horse";
+
+struct Server {
+    app: Router,
+    code: String,
+    dir: TempDir,
+}
+
+impl Server {
+    fn new() -> Server {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let code = db.new_setup_code().unwrap();
+        Server {
+            app: router(App::new(db)),
+            code,
+            dir,
+        }
+    }
+
+    async fn ready() -> Server {
+        let s = Server::new();
+        assert_eq!(s.setup(&s.code, PASSWORD).await.0, StatusCode::CREATED);
+        s
+    }
+
+    async fn send(&self, req: Request<Body>) -> (StatusCode, Value) {
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("/api/v1/{path}"))
+            .header("content-type", "application/json");
+        if !token.is_empty() {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        self.send(req.body(Body::from(body.to_string())).unwrap())
+            .await
+    }
+
+    async fn setup(&self, code: &str, password: &str) -> (StatusCode, Value) {
+        let body = json!({"setup_code": code, "username": "me", "password": password});
+        self.call("POST", "setup", "", body).await
+    }
+
+    async fn login(&self, device: Option<&str>) -> String {
+        let body = json!({"username": "me", "password": PASSWORD, "device": device});
+        let (status, body) = self.call("POST", "login", "", body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["token"].as_str().unwrap().to_owned()
+    }
+
+    async fn changes(&self, token: &str, query: &str) -> Value {
+        let (status, body) = self
+            .call("GET", &format!("changes?{query}"), token, Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+}
+
+fn event(key: &str) -> Value {
+    json!({
+        "harness": "claude_code", "dedup_key": key, "session_ext_id": "s1",
+        "ts": "2026-11-23T10:15:00.5Z", "provider": "anthropic", "model": "claude-sonnet-4-5",
+        "input_tokens": 10, "output_tokens": 20, "cache_write_5m_tokens": 30,
+        "cache_write_1h_tokens": 40, "cache_read_tokens": 50, "reasoning_tokens": 5,
+        "reported_cost": "0.0123", "project_path": "/home/u/repo", "git_branch": "main",
+        "raw": {"z": 1.10, "a": 2}
+    })
+}
+
+fn session(title: Option<&str>, start: &str, end: Option<&str>) -> Value {
+    json!({
+        "harness": "claude_code", "ext_id": "s1", "project_path": null, "title": title,
+        "git_branch": null, "harness_version": null, "started_at": start, "ended_at": end,
+        "parent_ext_id": null, "resumed_from_ext_id": null
+    })
+}
+
+#[tokio::test]
+async fn first_run_creates_one_login() {
+    let s = Server::new();
+    let (_, info) = s.call("GET", "info", "", Value::Null).await;
+    assert_eq!(info["setup_required"], true);
+    let login = json!({"username": "me", "password": PASSWORD});
+    let (status, body) = s.call("POST", "login", "", login).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "setup_required");
+
+    assert_eq!(s.setup("wrong", PASSWORD).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        s.setup(&s.code, "short").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(s.setup(&s.code, PASSWORD).await.0, StatusCode::CREATED);
+    assert_eq!(s.setup(&s.code, PASSWORD).await.0, StatusCode::CONFLICT);
+
+    let (_, info) = s.call("GET", "info", "", Value::Null).await;
+    assert_eq!(info["setup_required"], false);
+    s.login(None).await;
+}
+
+#[tokio::test]
+async fn everything_but_info_needs_a_token() {
+    let s = Server::ready().await;
+    for (method, path) in [
+        ("POST", "logout"),
+        ("POST", "password"),
+        ("GET", "status"),
+        ("DELETE", "devices/1"),
+        ("POST", "push"),
+        ("GET", "changes"),
+    ] {
+        for token in ["", "tbts_bogus"] {
+            let (status, _) = s.call(method, path, token, json!({})).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_logins_are_limited_and_tokens_keep_working() {
+    let s = Server::ready().await;
+    let token = s.login(Some("pc")).await;
+    for (user, password) in [("me", "wrong password"), ("other", PASSWORD)] {
+        for _ in 0..5 {
+            let body = json!({"username": user, "password": password});
+            let (status, body) = s.call("POST", "login", "", body).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(body["error"]["code"], "bad_credentials");
+        }
+    }
+    let body = json!({"username": "me", "password": PASSWORD});
+    let (status, _) = s.call("POST", "login", "", body).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    s.changes(&token, "").await;
+}
+
+#[tokio::test]
+async fn two_devices_exchange_data_once() {
+    let s = Server::ready().await;
+    let a = s.login(Some("desktop")).await;
+    let b = s.login(Some("laptop")).await;
+    let message = json!({
+        "harness": "claude_code", "session_ext_id": "s1", "key": "m1",
+        "ts": "2026-11-23T10:15:00Z", "role": "assistant", "kind": "tool_use",
+        "tool_name": "Bash", "preview": null, "event_dedup_key": "e1"
+    });
+    let batch = json!({
+        "sessions": [session(Some("T"), "2026-11-23T10:00:00Z", None)],
+        "events": [event("e1"), event("e2"), event("e1")],
+        "messages": [message],
+    });
+    let (status, body) = s.call("POST", "push", &a, batch.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"sessions": 1, "events": 2, "messages": 1}));
+
+    let pulled = s.changes(&b, "").await;
+    let records = pulled["records"].as_array().unwrap();
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[0]["kind"], "session");
+    assert_eq!(records[1]["data"], event("e1"));
+    assert_eq!(records[1]["device"], "desktop");
+    assert_eq!(records[3]["data"], message);
+
+    // The same data from either device changes nothing.
+    for token in [&a, &b] {
+        let (_, body) = s.call("POST", "push", token, batch.clone()).await;
+        assert_eq!(body, json!({"sessions": 0, "events": 0, "messages": 0}));
+    }
+    let next = pulled["next"].as_i64().unwrap();
+    let again = s.changes(&b, &format!("since={next}")).await;
+    assert_eq!(again["records"], json!([]));
+    assert_eq!(again["next"], next);
+}
+
+#[tokio::test]
+async fn changes_are_paged_without_gaps() {
+    let s = Server::ready().await;
+    let token = s.login(Some("pc")).await;
+    let events: Vec<Value> = (0..7).map(|i| event(&format!("e{i}"))).collect();
+    s.call("POST", "push", &token, json!({"events": events}))
+        .await;
+    let (mut since, mut keys) = (0, Vec::new());
+    loop {
+        let page = s.changes(&token, &format!("since={since}&limit=3")).await;
+        for r in page["records"].as_array().unwrap() {
+            keys.push(r["data"]["dedup_key"].as_str().unwrap().to_owned());
+        }
+        since = page["next"].as_i64().unwrap();
+        if page["has_more"] == false {
+            break;
+        }
+    }
+    assert_eq!(keys, ["e0", "e1", "e2", "e3", "e4", "e5", "e6"]);
+
+    let (status, body) = s
+        .call("GET", "changes?since=999", &token, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "cursor_ahead");
+}
+
+#[tokio::test]
+async fn changed_sessions_are_merged_and_sent_again() {
+    let s = Server::ready().await;
+    let a = s.login(Some("a")).await;
+    let b = s.login(Some("b")).await;
+    let first = session(
+        Some("T"),
+        "2026-11-23T10:00:00Z",
+        Some("2026-11-23T11:00:00Z"),
+    );
+    s.call("POST", "push", &a, json!({"sessions": [first]}))
+        .await;
+    let next = s.changes(&b, "").await["next"].as_i64().unwrap();
+
+    let second = session(None, "2026-11-23T10:30:00Z", Some("2026-11-23T12:00:00Z"));
+    s.call("POST", "push", &b, json!({"sessions": [second]}))
+        .await;
+    let page = s.changes(&a, &format!("since={next}")).await;
+    let records = page["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["device"], "a");
+    assert_eq!(
+        records[0]["data"],
+        session(
+            Some("T"),
+            "2026-11-23T10:00:00Z",
+            Some("2026-11-23T12:00:00Z")
+        )
+    );
+    assert_eq!(
+        s.changes(&a, "").await["records"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn bad_pushes_store_nothing() {
+    let s = Server::ready().await;
+    let device = s.login(Some("pc")).await;
+    let web = s.login(None).await;
+
+    let (status, body) = s.call("POST", "push", &web, json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "device_required");
+
+    let mut negative = event("e2");
+    negative["input_tokens"] = json!(-1);
+    let mut empty_key = event("e2");
+    empty_key["dedup_key"] = json!("");
+    for bad in [negative, empty_key, json!({"harness": "x"})] {
+        let batch = json!({"events": [event("e1"), bad]});
+        let (status, body) = s.call("POST", "push", &device, batch).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body["error"]["message"].is_string());
+    }
+    let (_, status) = s.call("GET", "status", &web, Value::Null).await;
+    assert_eq!(status["events"], 0);
+}
+
+#[tokio::test]
+async fn gzip_bodies_work_and_bombs_do_not() {
+    let s = Server::ready().await;
+    let token = s.login(Some("pc")).await;
+    let gzip = |data: &[u8]| {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(data).unwrap();
+        Request::post("/api/v1/push")
+            .header("content-type", "application/json")
+            .header("content-encoding", "gzip")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(enc.finish().unwrap()))
+            .unwrap()
+    };
+    let batch = json!({"events": [event("e1")]}).to_string();
+    let (status, body) = s.send(gzip(batch.as_bytes())).await;
+    assert_eq!((status, &body["events"]), (StatusCode::OK, &json!(1)));
+
+    let (status, _) = s.send(gzip(&vec![b' '; MAX_BODY + 1])).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn revoking_and_password_change_log_devices_out() {
+    let s = Server::ready().await;
+    let web = s.login(None).await;
+    let a = s.login(Some("a")).await;
+    s.call("POST", "push", &a, json!({"events": [event("e1")]}))
+        .await;
+
+    let (_, status) = s.call("GET", "status", &web, Value::Null).await;
+    let id = &status["devices"][0]["id"];
+    let (code, _) = s
+        .call("DELETE", &format!("devices/{id}"), &web, Value::Null)
+        .await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    let (code, _) = s.call("GET", "changes", &a, Value::Null).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+    let (_, status) = s.call("GET", "status", &web, Value::Null).await;
+    assert_eq!(status["devices"][0]["active"], false);
+    assert_eq!(status["events"], 1);
+
+    let a = s.login(Some("a")).await;
+    let wrong = json!({"current": "nope nope", "new": "another password"});
+    let (code, _) = s.call("POST", "password", &web, wrong).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+    let right = json!({"current": PASSWORD, "new": "another password"});
+    let (code, _) = s.call("POST", "password", &web, right).await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    let (code, _) = s.call("GET", "status", &a, Value::Null).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+    let (code, _) = s.call("GET", "status", &web, Value::Null).await;
+    assert_eq!(code, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn reset_login_keeps_data_and_works_while_running() {
+    let s = Server::ready().await;
+    let token = s.login(Some("pc")).await;
+    s.call("POST", "push", &token, json!({"events": [event("e1")]}))
+        .await;
+
+    let mut other = Db::open(s.dir.path()).unwrap();
+    other.reset_account().unwrap();
+    let code = other.new_setup_code().unwrap();
+
+    let (status, _) = s.call("GET", "status", &token, Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(s.setup(&code, PASSWORD).await.0, StatusCode::CREATED);
+    let token = s.login(Some("pc")).await;
+    assert_eq!(
+        s.changes(&token, "").await["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
