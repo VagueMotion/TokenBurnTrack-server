@@ -42,7 +42,7 @@ sequenceDiagram
 **1. Check the server.** `GET /api/v1/info`, no token needed.
 
 ```json
-{"protocol": 2, "version": "0.1.0", "setup_required": false}
+{"protocol": 2, "version": "0.2.0", "setup_required": false}
 ```
 
 - `protocol` is not 2: stop and tell the user which side to update.
