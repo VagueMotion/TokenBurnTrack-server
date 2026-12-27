@@ -1,9 +1,9 @@
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use tbt_sync_server::api::{self, App};
 use tbt_sync_server::db::Db;
 use tokio::net::TcpListener;
@@ -27,7 +27,7 @@ fn main() -> anyhow::Result<()> {
     let data = PathBuf::from(env("TBT_SYNC_DATA", "/data"));
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["serve"] => serve(addr, data),
-        ["healthcheck"] => healthcheck(addr.port()),
+        ["healthcheck"] => healthcheck(addr),
         ["reset-login"] => {
             let mut db = Db::open(&data)?;
             db.reset_account()?;
@@ -85,9 +85,17 @@ async fn serve(addr: SocketAddr, data: PathBuf) -> anyhow::Result<()> {
 }
 
 /// The image has no shell or curl, so the binary checks itself.
-fn healthcheck(port: u16) -> anyhow::Result<()> {
+fn healthcheck(addr: SocketAddr) -> anyhow::Result<()> {
     let timeout = Duration::from_secs(3);
-    let mut conn = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), timeout)?;
+    let mut result = Err(anyhow!("no address to check"));
+    for target in healthcheck_targets(addr) {
+        result = TcpStream::connect_timeout(&target, timeout)
+            .with_context(|| format!("cannot connect to {target}"));
+        if result.is_ok() {
+            break;
+        }
+    }
+    let mut conn = result?;
     conn.set_read_timeout(Some(timeout))?;
     conn.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
     let mut reply = String::new();
@@ -96,4 +104,38 @@ fn healthcheck(port: u16) -> anyhow::Result<()> {
         bail!("unhealthy: {}", reply.lines().next().unwrap_or("no reply"));
     }
     Ok(())
+}
+
+fn healthcheck_targets(addr: SocketAddr) -> Vec<SocketAddr> {
+    let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, addr.port()));
+    let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, addr.port()));
+    match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => vec![v4],
+        IpAddr::V6(ip) if ip.is_unspecified() => vec![v6, v4],
+        _ => vec![addr],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn targets(addr: &str) -> Vec<String> {
+        healthcheck_targets(addr.parse().unwrap())
+            .iter()
+            .map(SocketAddr::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn healthcheck_uses_loopback_for_unspecified_addresses() {
+        assert_eq!(targets("0.0.0.0:12847"), ["127.0.0.1:12847"]);
+        assert_eq!(targets("[::]:12847"), ["[::1]:12847", "127.0.0.1:12847"]);
+    }
+
+    #[test]
+    fn healthcheck_uses_a_specific_address_as_it_is() {
+        assert_eq!(targets("192.0.2.7:8080"), ["192.0.2.7:8080"]);
+        assert_eq!(targets("[2001:db8::7]:8080"), ["[2001:db8::7]:8080"]);
+    }
 }
