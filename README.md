@@ -56,6 +56,7 @@ TBT_SYNC_DATA=./data TBT_SYNC_ADDR=127.0.0.1:8080 cargo run
 
 - [Architecture, with diagrams](docs/architecture.md)
 - [API](docs/api.md)
+- [Client and server communication](docs/client-protocol.md)
 
 ## License
 
