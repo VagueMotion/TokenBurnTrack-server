@@ -1,7 +1,11 @@
 # API
 
-Base path `/api/v1`, JSON in and out. Request bodies may use `Content-Encoding: gzip`.
+HTTPS, base path `/api/v1`, JSON in and out. Request bodies may use `Content-Encoding: gzip`.
 Every call except `info`, `setup` and `login` needs `Authorization: Bearer <token>`.
+
+Plain HTTP requests get a `307` to the same address with `https://`. If they came through a
+reverse proxy, they get a 500 whose `message` names `TBT_SYNC_TLS=off`. With that setting the
+server serves the API over plain HTTP instead of HTTPS.
 
 Errors have a fitting HTTP status and this body. Match on `code`; `message` is for people.
 
@@ -21,7 +25,8 @@ Errors have a fitting HTTP status and this body. Match on `code`; `message` is f
 | `POST /push` | `sessions`, `events`, `messages`, `usage` | `sessions`, `events`, `messages`: how many of each were new or changed |
 | `GET /changes?since=0&limit=1000` | | `server_id`, `records`, `next`, `has_more` |
 
-`GET /healthz` (no base path) answers 200 when the database is readable.
+`GET /healthz` (no base path) answers 200 when the database is readable, over HTTPS and
+plain HTTP.
 
 After 10 failed logins or setup codes in a minute, further attempts get 429 with
 `Retry-After`. Tokens already issued keep working.
@@ -86,6 +91,9 @@ caller's own records. A page also ends at 16 MiB of `data`, but has at least one
 there is any left. Rely on `has_more`, not on the number of records.
 
 ## Rules for a client
+
+For the certificate and redirects, see
+[Certificate check](client-protocol.md#certificate-check).
 
 1. Pull until `has_more` is false. Save `next` in the same transaction as the records.
 2. Save `server_id` with the cursor. If it changes, or the server answers `cursor_ahead`

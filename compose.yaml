@@ -8,6 +8,7 @@ services:
       - "12847:12847"
     environment:
       SETUP_CODE: ${SETUP_CODE:-}
+      TBT_SYNC_TLS: ${TBT_SYNC_TLS:-on}
     volumes:
       - data:/data
     read_only: true
