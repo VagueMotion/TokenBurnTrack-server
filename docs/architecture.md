@@ -90,14 +90,3 @@ sequenceDiagram
   first run, with a setup code from an environment variable. A code of your own keeps others
   on the network from claiming a fresh server, the public default does not. Each PC
   gets its own token, which can be revoked. Only hashes of the password and tokens are stored.
-
-## Implementation plan
-
-| Step | Where | State |
-|---|---|---|
-| 1. Storage: deduplication, session merge, `seq` | `src/db.rs`, `src/model.rs` | done |
-| 2. Auth: setup, login, device tokens, attempt limit | `src/auth.rs`, `src/api.rs` | done |
-| 3. Sync API: `push`, `changes` | `src/api.rs`, [api.md](api.md) | done |
-| 4. Web page: setup, devices, password | `web/` | done |
-| 5. Docker image and compose file | `Dockerfile`, `compose.yaml` | done |
-| 6. Sync client in the desktop app and daemon | TokenBurnTrack repository | not started |

@@ -1,7 +1,6 @@
 # Client and server communication
 
-How the TokenBurnTrack app or daemon (the client) talks to the sync server. The server
-side exists. The client does not yet, so its part here is what it has to do.
+How the TokenBurnTrack app (the client) talks to the sync server.
 [api.md](api.md) is the short reference of all calls.
 
 ## Basics
