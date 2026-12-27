@@ -60,9 +60,10 @@ sequenceDiagram
 - `device` is required for a client. Without it the token expires after 12 hours and
   cannot push.
 - `device` has 1 to 64 characters and must differ on every PC. Two PCs with the same name
-  count as one device. Logging in again under an old name continues that device.
+  count as one device, and each login logs the other one out. Logging in again under an old
+  name continues that device, and its previous token stops working.
 - Store the token like a password and do not store the password. The token works until it
-  is revoked.
+  is revoked or the device logs in again.
 
 **3. Disconnect.** `POST /api/v1/logout` ends the token. Synced data stays on the server.
 
@@ -216,5 +217,6 @@ this body; then decide by the HTTP status.
 | 500 | `internal` | keep the data and try at the next sync |
 | no answer | | keep the data and try at the next sync |
 
-A failed sync must never block the app or lose local data. A changed password or a device
-logged out on the web page shows up as `unauthorized` on the next call.
+A failed sync must never block the app or lose local data. A changed password, a device
+logged out on the web page or a new login under the same device name shows up as
+`unauthorized` on the next call.

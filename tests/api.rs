@@ -455,6 +455,24 @@ async fn revoking_and_password_change_log_devices_out() {
 }
 
 #[tokio::test]
+async fn a_new_login_replaces_the_token_of_the_device() {
+    let s = Server::ready().await;
+    let web = s.login(None).await;
+    let other = s.login(Some("b")).await;
+    let old = s.login(Some("a")).await;
+    let new = s.login(Some("a")).await;
+    let second_web = s.login(None).await;
+
+    let (code, body) = s.call("GET", "status", &old, Value::Null).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "unauthorized");
+    for token in [&new, &other, &web, &second_web] {
+        let (code, _) = s.call("GET", "status", token, Value::Null).await;
+        assert_eq!(code, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
 async fn reset_login_keeps_data_and_works_while_running() {
     let s = Server::ready().await;
     let token = s.login(Some("pc")).await;
