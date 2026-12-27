@@ -92,7 +92,8 @@ Add these under `tokenburntrack-server:`. The `compose.yaml` in this repository 
 Sessions (title, project path, git branch, times), one record per API call (time, provider,
 model, token counts, reported cost) and message metadata. Message text is stored only if a
 client sends previews. The data is not encrypted on disk, so whoever runs the server can
-read it.
+read it. Only the owner and group of the database files can read and write them (mode 0660);
+if the data directory already exists, run `chmod 2770` on it to give the group access too.
 
 ## Develop
 

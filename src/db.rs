@@ -1,3 +1,6 @@
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -11,6 +14,8 @@ use crate::auth;
 use crate::model::{Push, Session};
 
 pub const DB_FILE: &str = "sync.sqlite";
+const FILE_MODE: u32 = 0o660;
+const DIR_MODE: u32 = 0o2770;
 const WEB_SESSION: SignedDuration = SignedDuration::from_hours(12);
 pub const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -85,6 +90,51 @@ fn migrate(conn: &mut Connection, steps: &[Migration]) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn set_mode(path: &Path, mode: u32) {
+    if let Err(e) = fs::set_permissions(path, Permissions::from_mode(mode)) {
+        eprintln!(
+            "warning: cannot change the mode of {} to {mode:o}: {e}",
+            path.display()
+        );
+    }
+}
+
+fn prepare_files(data_dir: &Path) -> anyhow::Result<()> {
+    if !data_dir.is_dir() {
+        if let Some(parent) = data_dir.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        DirBuilder::new()
+            .mode(0o770)
+            .create(data_dir)
+            .with_context(|| format!("cannot create {}", data_dir.display()))?;
+        set_mode(data_dir, DIR_MODE);
+    }
+
+    let path = data_dir.join(DB_FILE);
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(FILE_MODE)
+        .open(&path)
+    {
+        Ok(_) => set_mode(&path, FILE_MODE),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("cannot open {} (is it writable?)", path.display()));
+        }
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let path = data_dir.join(format!("{DB_FILE}{suffix}"));
+        if fs::metadata(&path).is_ok_and(|m| m.permissions().mode() & 0o007 != 0) {
+            set_mode(&path, FILE_MODE);
+        }
+    }
+    Ok(())
+}
+
 pub struct Db {
     conn: Connection,
 }
@@ -143,8 +193,7 @@ pub struct Status {
 
 impl Db {
     pub fn open(data_dir: &Path) -> anyhow::Result<Db> {
-        std::fs::create_dir_all(data_dir)
-            .with_context(|| format!("cannot create {}", data_dir.display()))?;
+        prepare_files(data_dir)?;
         let path = data_dir.join(DB_FILE);
         let mut conn = Connection::open(&path)
             .with_context(|| format!("cannot open {} (is it writable?)", path.display()))?;
@@ -549,5 +598,54 @@ mod tests {
             .unwrap();
         let err = Db::open(dir.path()).err().unwrap();
         assert!(err.to_string().contains("update the server"), "{err}");
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    fn file_modes(dir: &Path) -> [u32; 3] {
+        ["", "-wal", "-shm"].map(|suffix| mode(&dir.join(format!("{DB_FILE}{suffix}"))))
+    }
+
+    #[test]
+    fn new_files_are_open_to_the_group_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("parent/data");
+        let _db = Db::open(&data).unwrap();
+        assert_eq!(mode(&data), DIR_MODE);
+        assert_eq!(file_modes(&data), [FILE_MODE; 3]);
+    }
+
+    #[test]
+    fn existing_directory_keeps_its_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        set_mode(dir.path(), 0o755);
+        let _db = Db::open(dir.path()).unwrap();
+        assert_eq!(mode(dir.path()), 0o755);
+        assert_eq!(file_modes(dir.path()), [FILE_MODE; 3]);
+    }
+
+    #[test]
+    fn existing_files_are_closed_to_others() {
+        for (before, after) in [(0o644, FILE_MODE), (0o600, 0o600)] {
+            let dir = tempfile::tempdir().unwrap();
+            let _db = Db::open(dir.path()).unwrap();
+            for suffix in ["", "-wal", "-shm"] {
+                set_mode(&dir.path().join(format!("{DB_FILE}{suffix}")), before);
+            }
+            assert_eq!(file_modes(dir.path()), [before; 3]);
+            let _other = Db::open(dir.path()).unwrap();
+            assert_eq!(file_modes(dir.path()), [after; 3]);
+        }
+    }
+
+    #[test]
+    fn stricter_database_gets_stricter_wal_files() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(v1(dir.path()));
+        set_mode(&dir.path().join(DB_FILE), 0o600);
+        let _db = Db::open(dir.path()).unwrap();
+        assert_eq!(file_modes(dir.path()), [0o600; 3]);
     }
 }
