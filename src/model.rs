@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 const MAX_ID_LEN: usize = 1024;
+pub const MAX_RECORD_BYTES: usize = 1024 * 1024;
 
 /// One API call. `(harness, dedup_key)` identifies it on every machine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,15 +86,18 @@ impl Push {
             Ok(())
         };
         for (i, s) in self.sessions.iter().enumerate() {
+            check_size("sessions", i, s)?;
             id("sessions", i, "harness", &s.harness)?;
             id("sessions", i, "ext_id", &s.ext_id)?;
         }
         for (i, e) in self.events.iter().enumerate() {
+            check_size("events", i, e)?;
             id("events", i, "harness", &e.harness)?;
             id("events", i, "dedup_key", &e.dedup_key)?;
             id("events", i, "session_ext_id", &e.session_ext_id)?;
         }
         for (i, m) in self.messages.iter().enumerate() {
+            check_size("messages", i, m)?;
             id("messages", i, "harness", &m.harness)?;
             id("messages", i, "session_ext_id", &m.session_ext_id)?;
             id("messages", i, "key", &m.key)?;
@@ -125,4 +129,14 @@ impl Session {
             resumed_from_ext_id: new.resumed_from_ext_id.or(self.resumed_from_ext_id),
         }
     }
+}
+
+fn check_size(what: &str, i: usize, record: &impl Serialize) -> Result<(), String> {
+    let json = serde_json::to_string(record).map_err(|e| format!("{what}[{i}]: {e}"))?;
+    if json.len() > MAX_RECORD_BYTES {
+        return Err(format!(
+            "{what}[{i}] must be at most {MAX_RECORD_BYTES} bytes of JSON"
+        ));
+    }
+    Ok(())
 }
