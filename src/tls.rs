@@ -1,4 +1,4 @@
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::future::{Future, pending};
 use std::io::{self, ErrorKind, Write};
 use std::net::SocketAddr;
@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use axum::serve::Listener;
 use rcgen::{CertificateParams, DnType, KeyPair};
 use sha2::{Digest, Sha256};
@@ -97,6 +97,9 @@ fn create_cert(cert_path: &Path, key_path: &Path, key: &[u8]) -> anyhow::Result<
     params
         .distinguished_name
         .push(DnType::CommonName, "TokenBurnTrack Sync");
+    let mut serial = vec![0; 16];
+    getrandom::fill(&mut serial).map_err(|e| anyhow!("no system randomness: {e}"))?;
+    params.serial_number = Some(serial.into());
     let cert = params.self_signed(&key)?.pem().into_bytes();
     write(cert_path, &cert, 0o644)?;
     Ok(cert)
@@ -116,7 +119,9 @@ fn write(path: &Path, content: &[u8], mode: u32) -> anyhow::Result<()> {
             .open(&temp)?;
         file.write_all(content)?;
         file.sync_all()?;
-        fs::rename(&temp, path)
+        fs::rename(&temp, path)?;
+        path.parent()
+            .map_or(Ok(()), |dir| File::open(dir)?.sync_all())
     };
     write().with_context(|| format!("cannot write {}", path.display()))
 }

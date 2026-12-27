@@ -124,11 +124,11 @@ T1 and T2 are in this repo, on `feat/encrypt-transfer`. T3 is in
   `crates/tbt-sync/Cargo.toml`, `crates/tbt-sync/src/{lib,client,account,error,run}.rs`,
   `crates/tbt-sync/src/tls.rs` (new), `crates/tbt-sync/tests/**`,
   `crates/tbt-app/src/server_sync.rs`, `crates/tbt-app/src/pages/settings/sync.rs`,
-  `crates/tbt-app/tests/settings_sync.rs`, `docs/configuration.md`, `README.md`
+  `crates/tbt-app/tests/settings_sync.rs`, `docs/sync.md`, `README.md`
 - Work:
   - `ureq` cannot take a custom verifier, so add a connector for its transport chain, used in
     place of its rustls connector with the rest of the default chain kept (including the
-    CONNECT proxy). Remove the brackets of IPv6 hosts for the server name, flush after each
+    CONNECT proxy, without the private connector that only logs a SOCKS warning). Remove the brackets of IPv6 hosts for the server name, flush after each
     write so a failed write is reported, and record a fingerprint only for the server itself,
     not for an `https://` proxy. Direct dependencies `rustls` and `webpki-roots`, in the versions `ureq`
     already locks.
@@ -146,7 +146,8 @@ T1 and T2 are in this repo, on `feat/encrypt-transfer`. T3 is in
     someone may be intercepting the connection otherwise.
   - Settings page: on `UntrustedCertificate` show the fingerprint, say to compare it with the
     one in the server's log, and offer *Trust and connect*, which connects again with that
-    fingerprint. Editing the address or connecting again normally drops the offer.
+    fingerprint. The offer belongs to the address it was made for: it is hidden while another
+    address is entered, and connecting again normally drops it.
   - Docs: how to connect and compare the fingerprint, and what is stored. The "Updating"
     section says to update the server first; for the change to HTTPS it must say to update the
     app on every PC first, then the server, then disconnect and connect again.

@@ -327,6 +327,7 @@ this body; then decide by the HTTP status.
 | other 4xx | `bad_request` | a client bug: do not repeat unchanged |
 | 429 | `too_many_attempts` | wait the seconds in `Retry-After`; only affects logins and password checks |
 | 500 | `internal` | keep the data and try at the next sync |
+| 500 | `proxy_needs_tls_off` | keep the data; the server needs `TBT_SYNC_TLS=off` behind this proxy |
 | untrusted certificate | | send nothing, see [Certificate check](#certificate-check) |
 | no answer | | keep the data and try at the next sync |
 

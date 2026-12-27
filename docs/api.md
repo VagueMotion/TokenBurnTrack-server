@@ -4,8 +4,8 @@ HTTPS, base path `/api/v1`, JSON in and out. Request bodies may use `Content-Enc
 Every call except `info`, `setup` and `login` needs `Authorization: Bearer <token>`.
 
 Plain HTTP requests get a `307` to the same address with `https://`. If they came through a
-reverse proxy, they get a 500 whose `message` names `TBT_SYNC_TLS=off`. With that setting the
-server serves the API over plain HTTP instead of HTTPS.
+reverse proxy, they get a 500 with the code `proxy_needs_tls_off`, whose `message` names
+`TBT_SYNC_TLS=off`. With that setting the server serves the API over plain HTTP instead of HTTPS.
 
 Errors have a fitting HTTP status and this body. Match on `code`; `message` is for people.
 
