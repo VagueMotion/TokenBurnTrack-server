@@ -26,8 +26,10 @@ Errors have a fitting HTTP status and this body. Match on `code`; `message` is f
 After 10 failed logins or setup codes in a minute, further attempts get 429 with
 `Retry-After`. Tokens already issued keep working.
 
-**Login.** Give each PC its own `device` name. Its token lasts until it is logged out. A
-login without `device` gives a 12-hour browser token that can read but not push.
+**Login.** Give each PC its own `device` name. Its token lasts until it is logged out or
+logs in again: each device has one token, and a new login replaces it. Two PCs with the same
+name log each other out. A login without `device` gives a 12-hour browser token that can
+read but not push, and ends no other token.
 
 **Push.** At most 5000 records and 16 MiB (uncompressed) per request. A request is stored
 completely or not at all, and can be repeated safely.

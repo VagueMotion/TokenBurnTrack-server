@@ -233,8 +233,8 @@ impl Db {
 
     // Tokens and devices
 
-    /// Issues a token. With a device name it lasts until revoked, without one it is a
-    /// browser session that expires. `verified_hash` is the password hash the caller
+    /// Issues a token. With a device name it lasts until revoked or replaced, without one
+    /// it is a browser session that expires. `verified_hash` is the password hash the caller
     /// checked: if the password changed meanwhile, no token is issued.
     pub fn issue_token(
         &mut self,
@@ -265,6 +265,9 @@ impl Db {
             )?),
             None => None,
         };
+        if let Some(id) = device_id {
+            tx.execute("DELETE FROM token WHERE device_id = ?1", [id])?;
+        }
         let expires = device_id.is_none().then(|| (now + WEB_SESSION).as_second());
         tx.execute(
             "INSERT INTO token(hash, device_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
