@@ -26,18 +26,46 @@ docker compose up -d
 
 The login needs a GitHub token with `read:packages` while the package is private.
 
-The log shows a **setup code**. Open `http://<server>:8080`, enter the code and choose your
+To run the prebuilt image without the source code, save this as `compose.yaml` in an empty
+directory and run the same commands there:
+
+```yaml
+services:
+  tokenburntrack-server:
+    image: ghcr.io/vaguemotion/tokenburntrack-server:latest
+    container_name: tokenburntrack-server
+    restart: unless-stopped
+    ports:
+      - "12847:12847"
+    volumes:
+      - data:/data
+
+volumes:
+  data:
+```
+
+The log shows a **setup code**. Open `http://<server>:12847`, enter the code and choose your
 username and password. The code works once.
 
 > [!WARNING]
 > The server speaks plain HTTP, so the password and tokens can be read on the way. Outside
 > a network you trust, put it behind a reverse proxy with HTTPS (Caddy, Traefik, nginx) or
-> a VPN, and publish the port only to that proxy: `"127.0.0.1:8080:8080"` in `compose.yaml`.
+> a VPN, and publish the port only to that proxy: `"127.0.0.1:12847:12847"` in `compose.yaml`.
+
+### Advanced: recommended options
+
+Add these under `tokenburntrack-server:`. The `compose.yaml` in this repository already has them.
+
+```yaml
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+```
 
 ## Manage
 
 - **Log out a PC or change the password:** on the web page.
-- **Forgot the password:** `docker compose exec sync /tbt-sync-server reset-login` removes
+- **Forgot the password:** `docker compose exec tokenburntrack-server /tbt-sync-server reset-login` removes
   the login, logs out every PC and prints a new setup code. Synced data stays.
 - **Back up:** run `docker compose stop`, copy the `data` volume, then run
   `docker compose start`.
@@ -48,7 +76,7 @@ username and password. The code works once.
 
 | Variable | Default | |
 |---|---|---|
-| `TBT_SYNC_ADDR` | `0.0.0.0:8080` | listen address |
+| `TBT_SYNC_ADDR` | `0.0.0.0:12847` | listen address |
 | `TBT_SYNC_DATA` | `/data` | data directory |
 
 ## What is stored
@@ -62,7 +90,7 @@ read it.
 
 ```sh
 cargo test
-TBT_SYNC_DATA=./data TBT_SYNC_ADDR=127.0.0.1:8080 cargo run
+TBT_SYNC_DATA=./data TBT_SYNC_ADDR=127.0.0.1:12847 cargo run
 ```
 
 - [Architecture, with diagrams](docs/architecture.md)

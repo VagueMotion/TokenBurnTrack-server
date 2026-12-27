@@ -1,10 +1,11 @@
 services:
-  sync:
+  tokenburntrack-server:
     build: .
     image: ghcr.io/vaguemotion/tokenburntrack-server:latest
+    container_name: tokenburntrack-server
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "12847:12847"
     volumes:
       - data:/data
     read_only: true

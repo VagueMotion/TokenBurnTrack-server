@@ -15,6 +15,6 @@ COPY --from=build /tbt-sync-server /tbt-sync-server
 COPY --from=build --chown=10001:10001 /data /data
 USER 10001:10001
 VOLUME /data
-EXPOSE 8080
+EXPOSE 12847
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD ["/tbt-sync-server", "healthcheck"]
 ENTRYPOINT ["/tbt-sync-server"]

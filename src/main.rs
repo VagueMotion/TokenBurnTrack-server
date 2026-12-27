@@ -16,14 +16,14 @@ const USAGE: &str = "usage: tbt-sync-server [serve | healthcheck | reset-login]
   reset-login  remove the login and sign out every device; synced data stays
 
 environment:
-  TBT_SYNC_ADDR  listen address [default: 0.0.0.0:8080]
+  TBT_SYNC_ADDR  listen address [default: 0.0.0.0:12847]
   TBT_SYNC_DATA  data directory [default: /data]";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let addr: SocketAddr = env("TBT_SYNC_ADDR", "0.0.0.0:8080")
+    let addr: SocketAddr = env("TBT_SYNC_ADDR", "0.0.0.0:12847")
         .parse()
-        .context("TBT_SYNC_ADDR must look like 0.0.0.0:8080")?;
+        .context("TBT_SYNC_ADDR must look like 0.0.0.0:12847")?;
     let data = PathBuf::from(env("TBT_SYNC_DATA", "/data"));
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["serve"] => serve(addr, data),
