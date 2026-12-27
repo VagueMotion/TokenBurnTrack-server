@@ -9,21 +9,24 @@ flowchart LR
     W["<b>Browser</b><br/>first-run setup,<br/>devices, password"]
   end
 
-  P["Reverse proxy<br/>HTTPS (recommended)"]
+  P["Reverse proxy<br/>optional, does HTTPS"]
 
   subgraph box["Docker container: scratch image, drops root, read-only"]
     direction TB
+    T["<b>Port 12847</b><br/>TLS handshake,<br/>plain HTTP is redirected"]
     R["<b>HTTP API</b> (axum)<br/>gzip, 16 MiB body limit"]
     U["<b>Auth</b><br/>Argon2id password,<br/>token per device, attempt limit"]
     S["<b>Sync</b><br/>push: deduplicate, merge<br/>changes: read after cursor"]
-    D[("<b>/data volume</b><br/>sync.sqlite")]
+    D[("<b>/data volume</b><br/>sync.sqlite,<br/>tls-cert.pem, tls-key.pem")]
+    T --> R
     R --> U --> S --> D
   end
 
-  A <-->|"push / changes"| P
-  B <-->|"push / changes"| P
-  W <-->|"login / status"| P
-  P <--> R
+  A <-->|"HTTPS: push / changes"| T
+  B <-->|"HTTPS: push / changes"| T
+  W <-->|"HTTPS: login / status"| T
+  pcs <-.->|"HTTPS"| P
+  P <-.->|"plain HTTP, only with<br/>TBT_SYNC_TLS=off"| R
 ```
 
 One sync, seen from the laptop:
@@ -33,6 +36,7 @@ sequenceDiagram
   participant L as Laptop
   participant S as Sync server
   participant D as sync.sqlite
+  Note over L,S: all over HTTPS, laptop checks the certificate
   L->>S: POST /login (username, password, device)
   S-->>L: token, stored on the laptop
   loop every sync
@@ -78,7 +82,23 @@ sequenceDiagram
   remembers the last one it has seen. Writes go through one connection in one
   transaction, so a client can never skip a record that was still being written. A page of
   changes ends at the record limit or at 16 MiB of data, whichever comes first.
-- **SQLite.** One user and a few PCs need no database server. It is one file to back up.
+- **SQLite.** One user and a few PCs need no database server. All synced data is in one file.
+  A backup also needs the two TLS files, or a restored server makes a new certificate and
+  every PC must connect again.
+- **HTTPS by default, on one port.** The first byte of a connection tells TLS from plain HTTP.
+  Plain HTTP never reaches the API: it gets a `307` to `https://`. It is not a 308, which
+  browsers would remember after TLS is turned off. There is no HSTS, because with a self-signed
+  certificate it takes away the browser's option to continue. Only `GET /healthz` is answered
+  over plain HTTP, so the health check needs no certificate.
+- **Self-signed certificate.** The server creates `tls-key.pem` and `tls-cert.pem` in the data
+  directory on first start and uses them as they are from then on. A key without a certificate
+  gets a new one. A certificate without a key stops the start with an error. The app trusts the
+  certificate by its SHA-256 fingerprint, which the server prints at every start.
+- **`TBT_SYNC_TLS=off` for reverse proxies.** With TLS on, a redirect would loop behind a proxy
+  that forwards plain HTTP. A plain request with `X-Forwarded-For`, `X-Forwarded-Proto` or
+  `Forwarded` therefore gets an error that names the setting.
+- **`aws-lc-rs` for TLS.** It offers post-quantum key exchange, which protects traffic that
+  someone captures today, and it builds with the C compiler SQLite already needs.
 - **Data version.** The database stores the version of its data (`PRAGMA user_version`,
   now 1). On start the server brings older data up to its own version in one transaction,
   and refuses data from a newer server. To change what is stored, add a step at the end of

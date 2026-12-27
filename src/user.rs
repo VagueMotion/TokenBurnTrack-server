@@ -4,6 +4,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use nix::unistd::{Gid, Uid, geteuid, setgid, setgroups, setuid};
+use tbt_sync_server::tls;
 
 const FALLBACK_ID: u32 = 10001;
 const HINT: &str = "remove `cap_drop` from the compose file, or set `user:` in it";
@@ -53,12 +54,12 @@ fn take_over(data: &Path) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o770).create(data)?;
     for entry in fs::read_dir(data)? {
         let entry = entry?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("sync.sqlite")
-        {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("sync.sqlite") {
             lchown(entry.path(), Some(FALLBACK_ID), Some(FALLBACK_ID))?;
+        } else if name.starts_with(tls::CERT_FILE) || name.starts_with(tls::KEY_FILE) {
+            let _ = lchown(entry.path(), Some(FALLBACK_ID), Some(FALLBACK_ID));
         }
     }
     lchown(data, Some(FALLBACK_ID), Some(FALLBACK_ID))

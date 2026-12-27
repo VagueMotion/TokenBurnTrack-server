@@ -14,12 +14,14 @@ axum = { version = "0.8.9", features = ["macros"] }
 getrandom = "0.4.4"
 jiff = { version = "1.1.1", features = ["serde"] }
 nix = { version = "0.32.0", features = ["user"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 rust_decimal = { version = "1.43.0", features = ["serde-str"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 sha2 = "0.11.3"
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "signal", "macros"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "signal", "macros", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tower-http = { version = "0.7.1", features = ["compression-gzip", "decompression-gzip"] }
 
 [profile.release]
@@ -31,4 +33,5 @@ strip = true
 flate2 = "1.1.11"
 http-body-util = "0.1.5"
 tempfile = "3.27.0"
+tokio = { version = "1.55.0", features = ["io-util"] }
 tower = { version = "0.5.3", features = ["util"] }
