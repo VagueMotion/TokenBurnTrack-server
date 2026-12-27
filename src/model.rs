@@ -58,17 +58,25 @@ pub struct Message {
     pub event_dedup_key: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Usage {
+    pub harness: String,
+    pub session_ext_id: String,
+    pub events: Vec<Event>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Push {
     pub sessions: Vec<Session>,
     pub events: Vec<Event>,
     pub messages: Vec<Message>,
+    pub usage: Vec<Usage>,
 }
 
 impl Push {
     pub fn len(&self) -> usize {
-        self.sessions.len() + self.events.len() + self.messages.len()
+        self.sessions.len() + self.events.len() + self.messages.len() + self.usage.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -98,7 +106,43 @@ impl Push {
             id("messages", i, "session_ext_id", &m.session_ext_id)?;
             id("messages", i, "key", &m.key)?;
         }
+        for (i, u) in self.usage.iter().enumerate() {
+            id("usage", i, "harness", &u.harness)?;
+            id("usage", i, "session_ext_id", &u.session_ext_id)?;
+            if u.events.is_empty() {
+                return Err(format!("usage[{i}].events must not be empty"));
+            }
+            let events = format!("usage[{i}].events");
+            for (j, e) in u.events.iter().enumerate() {
+                id(&events, j, "dedup_key", &e.dedup_key)?;
+                if e.harness != u.harness || e.session_ext_id != u.session_ext_id {
+                    return Err(format!("{events}[{j}] belongs to another session"));
+                }
+            }
+        }
         Ok(())
+    }
+}
+
+impl Usage {
+    pub fn replaces(&self, old: &Usage) -> bool {
+        (self.total(), self.events.len()) > (old.total(), old.events.len())
+    }
+
+    fn total(&self) -> u128 {
+        self.events
+            .iter()
+            .flat_map(|e| {
+                [
+                    e.input_tokens,
+                    e.output_tokens,
+                    e.cache_write_5m_tokens,
+                    e.cache_write_1h_tokens,
+                    e.cache_read_tokens,
+                ]
+            })
+            .map(u128::from)
+            .sum()
     }
 }
 

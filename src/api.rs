@@ -18,7 +18,7 @@ use crate::auth::{self, AttemptLimit};
 use crate::db::{Changes, Db, Identity, Pushed, Status};
 use crate::model::Push;
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// Applies to the decompressed body.
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
 pub const MAX_PUSH_RECORDS: usize = 5000;

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -8,10 +9,11 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::auth;
-use crate::model::{Push, Session};
+use crate::model::{Push, Session, Usage};
 
 pub const DB_FILE: &str = "sync.sqlite";
 const WEB_SESSION: SignedDuration = SignedDuration::from_hours(12);
+pub const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// `record.seq` is AUTOINCREMENT, so a number is never used twice. A changed record is
 /// stored again under a new number, which puts it in front of every client's cursor.
@@ -334,13 +336,17 @@ impl Db {
             )?;
             let mut find = tx.prepare_cached(
                 "SELECT seq, device_id, data FROM record
-                 WHERE kind = 'session' AND harness = ?1 AND parent = '' AND key = ?2",
+                 WHERE kind = ?1 AND harness = ?2 AND parent = '' AND key = ?3",
+            )?;
+            let mut has_usage = tx.prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM record
+                 WHERE kind = 'usage' AND harness = ?1 AND parent = '' AND key = ?2)",
             )?;
             let mut delete = tx.prepare_cached("DELETE FROM record WHERE seq = ?1")?;
 
             for s in push.sessions {
                 let old: Option<(i64, i64, String)> = find
-                    .query_row([&s.harness, &s.ext_id], |r| {
+                    .query_row(["session", &s.harness, &s.ext_id], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })
                     .optional()?;
@@ -367,7 +373,48 @@ impl Db {
                 ])?;
                 done.sessions += 1;
             }
+            let mut first_usage: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for u in push.usage {
+                let old: Option<(i64, String)> = find
+                    .query_row(["usage", &u.harness, &u.session_ext_id], |r| {
+                        Ok((r.get(0)?, r.get(2)?))
+                    })
+                    .optional()?;
+                let first = old.is_none();
+                if let Some((seq, data)) = old {
+                    if !u.replaces(&serde_json::from_str::<Usage>(&data)?) {
+                        continue;
+                    }
+                    delete.execute([seq])?;
+                }
+                insert.execute(params![
+                    "usage",
+                    u.harness,
+                    "",
+                    u.session_ext_id,
+                    device,
+                    serde_json::to_string(&u)?
+                ])?;
+                done.events += u.events.len();
+                if first {
+                    first_usage
+                        .entry(u.harness)
+                        .or_default()
+                        .push(u.session_ext_id);
+                }
+            }
+            for (harness, sessions) in first_usage {
+                tx.execute(
+                    "DELETE FROM record WHERE kind = 'event' AND harness = ?1
+                     AND json_extract(data, '$.session_ext_id')
+                         IN (SELECT value FROM json_each(?2))",
+                    [harness, serde_json::to_string(&sessions)?],
+                )?;
+            }
             for e in &push.events {
+                if has_usage.query_row([&e.harness, &e.session_ext_id], |r| r.get(0))? {
+                    continue;
+                }
                 done.events += insert.execute(params![
                     "event",
                     e.harness,
@@ -418,9 +465,12 @@ impl Db {
         )?;
         let mut rows = stmt.query(params![since, limit as i64 + 1])?;
         let mut records = Vec::new();
+        let mut bytes = 0;
         let mut has_more = false;
         while let Some(r) = rows.next()? {
-            if records.len() == limit {
+            let data: String = r.get(3)?;
+            bytes += data.len();
+            if records.len() == limit || (bytes > MAX_PAGE_BYTES && !records.is_empty()) {
                 has_more = true;
                 break;
             }
@@ -428,7 +478,7 @@ impl Db {
                 seq: r.get(0)?,
                 kind: r.get(1)?,
                 device: r.get(2)?,
-                data: RawValue::from_string(r.get(3)?)?,
+                data: RawValue::from_string(data)?,
             });
         }
         Ok(Some(Changes {
@@ -446,11 +496,19 @@ impl Db {
                     r.get(0)
                 })
         };
+        let usage_events: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(json_array_length(data, '$.events')), 0)
+             FROM record WHERE kind = 'usage'",
+            [],
+            |r| r.get(0),
+        )?;
         let devices = self
             .conn
             .prepare_cached(
                 "SELECT d.id, d.name, d.created_at, d.last_seen,
-                        (SELECT COUNT(*) FROM record r WHERE r.device_id = d.id AND r.kind = 'event'),
+                        (SELECT COUNT(*) FROM record r WHERE r.device_id = d.id AND r.kind = 'event')
+                        + (SELECT COALESCE(SUM(json_array_length(r.data, '$.events')), 0)
+                           FROM record r WHERE r.device_id = d.id AND r.kind = 'usage'),
                         EXISTS (SELECT 1 FROM token t WHERE t.device_id = d.id)
                  FROM device d ORDER BY d.name",
             )?
@@ -470,7 +528,7 @@ impl Db {
             username: self.account()?.map(|a| a.0).unwrap_or_default(),
             seq: self.seq()?,
             sessions: count("session")?,
-            events: count("event")?,
+            events: count("event")? + usage_events,
             messages: count("message")?,
             devices,
         })
