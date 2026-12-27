@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
-use tbt_sync_server::api::{self, App};
+use tbt_sync_server::api::App;
 use tbt_sync_server::auth;
 use tbt_sync_server::db::Db;
+use tbt_sync_server::tls;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -21,6 +22,7 @@ const USAGE: &str = "usage: tbt-sync-server [serve | healthcheck | reset-login]
 environment:
   TBT_SYNC_ADDR  listen address [default: 0.0.0.0:12847]
   TBT_SYNC_DATA  data directory [default: /data]
+  TBT_SYNC_TLS   on, or off to serve plain HTTP for a reverse proxy that does HTTPS [default: on]
   SETUP_CODE     needed to create the login, at least 8 characters [default: setup-TBT]";
 
 fn main() -> anyhow::Result<()> {
@@ -31,8 +33,9 @@ fn main() -> anyhow::Result<()> {
     let data = PathBuf::from(env("TBT_SYNC_DATA", "/data"));
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["serve"] => {
+            let tls = tls_enabled()?;
             user::drop_root(&data)?;
-            serve(addr, data)
+            serve(addr, data, tls)
         }
         ["healthcheck"] => healthcheck(addr),
         ["reset-login"] => {
@@ -59,6 +62,14 @@ fn env(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
+fn tls_enabled() -> anyhow::Result<bool> {
+    match env("TBT_SYNC_TLS", "on").as_str() {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => bail!("TBT_SYNC_TLS must be on or off, not {other:?}"),
+    }
+}
+
 fn setup_code() -> anyhow::Result<String> {
     Ok(auth::parse_setup_code(&env("SETUP_CODE", ""))?.to_owned())
 }
@@ -73,9 +84,10 @@ fn print_setup_hint(code: &str) {
 }
 
 #[tokio::main]
-async fn serve(addr: SocketAddr, data: PathBuf) -> anyhow::Result<()> {
+async fn serve(addr: SocketAddr, data: PathBuf, tls: bool) -> anyhow::Result<()> {
     let code = setup_code()?;
     let db = Db::open(&data)?;
+    let tls = tls.then(|| tls::load_or_create(&data)).transpose()?;
     // As PID 1 in a container, a signal without a handler is ignored.
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
@@ -83,22 +95,26 @@ async fn serve(addr: SocketAddr, data: PathBuf) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("cannot listen on {addr}"))?;
     println!(
-        "tbt-sync-server {} listening on {addr}, data in {}",
+        "tbt-sync-server {} listening on {}://{addr}, data in {}",
         env!("CARGO_PKG_VERSION"),
+        if tls.is_some() { "https" } else { "http" },
         data.display()
     );
+    match &tls {
+        Some(tls) => println!("Certificate fingerprint (SHA-256): {}", tls.fingerprint),
+        None => println!("TBT_SYNC_TLS is off, traffic is not encrypted."),
+    }
     if db.account()?.is_none() {
         print_setup_hint(&code);
     }
-    axum::serve(listener, api::router(App::new(db, &code)))
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = int.recv() => {}
-            }
-            println!("shutting down");
-        })
-        .await?;
+    tls::serve(listener, tls, App::new(db, &code), async move {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = int.recv() => {}
+        }
+        println!("shutting down");
+    })
+    .await?;
     Ok(())
 }
 

@@ -2,54 +2,11 @@
 
 Self-hosted sync server for [TokenBurnTrack](https://github.com/VagueMotion/TokenBurnTrack).
 It holds the usage data of your PCs and passes it between them. Written in Rust, it runs as a
-single static binary in an empty Docker image and stores everything in one SQLite file.
-
-> [!NOTE]
-> The desktop app cannot talk to the server yet. The sync client is the next step, see the
-> [plan](docs/architecture.md#implementation-plan).
+single static binary in an empty Docker image and stores the usage data in one SQLite file.
 
 ## Run
 
-1. Create `.env` with a random setup code. Without it, the code is `setup-TBT`:
-
-   ```sh
-   printf '\nSETUP_CODE=%s\n' "$(openssl rand -hex 8)" >> .env
-   chmod 600 .env
-   ```
-
-2. Build and start the server:
-
-   ```sh
-   docker compose up -d --build
-   ```
-
-3. Open `http://<server>:12847`, enter the setup code and choose your username
-   and password. The code works only while there is no login.
-
-> [!WARNING]
-> The default setup code is public. If you use it, anyone who can reach the server can create
-> the login before you do, so create yours right after the first start.
-
-> [!WARNING]
-> The server speaks plain HTTP, so the password and tokens can be read on the way. Outside
-> a network you trust, put it behind a reverse proxy with HTTPS (Caddy, Traefik, nginx) or
-> a VPN, and publish the port only to that proxy: `"127.0.0.1:12847:12847"` in `compose.yaml`.
-
-### Prebuilt image
-
-There is an amd64 image, updated on every push to the `release` branch. If the version in
-`Cargo.toml` has no GitHub release yet, the push also creates one, tagged `v<version>`, and
-tags the image with that version. While the package is
-private, log in with a GitHub token that has `read:packages`. Replace step 2 with:
-
-```sh
-docker login ghcr.io
-docker compose pull
-docker compose up -d
-```
-
-This also works without the source code: save this as `compose.yaml` in an empty directory
-and create `.env` there.
+Save this as `compose.yaml` and run `docker compose up -d`:
 
 ```yaml
 services:
@@ -60,15 +17,21 @@ services:
     ports:
       - "12847:12847"
     environment:
-      SETUP_CODE: ${SETUP_CODE:-}
+      SETUP_CODE: ${SETUP_CODE:-setup-TBT}
     volumes:
       - data:/data
-    read_only: true
-    security_opt: ["no-new-privileges:true"]
 
 volumes:
   data:
 ```
+
+1. Open `https://<server>:12847`. The browser warns about the certificate, because the server
+   made it itself.
+2. Run `docker logs tokenburntrack-server` and compare the SHA-256 fingerprint in it with the
+   one the browser shows for the certificate. Continue only if they are the same.
+3. Create your login with the setup code `setup-TBT`.
+4. In the TokenBurnTrack app, connect to the same address in *Settings → Synchronization*. The
+   app shows the fingerprint too. If it is the same, choose *Trust and connect*.
 
 ## Configure
 
@@ -77,49 +40,50 @@ volumes:
 | `SETUP_CODE` | `setup-TBT` | needed to create the login, at least 8 characters |
 | `TBT_SYNC_ADDR` | `0.0.0.0:12847` | listen address |
 | `TBT_SYNC_DATA` | `/data` | data directory |
+| `TBT_SYNC_TLS` | `on` | `off` serves plain HTTP, only for use behind a reverse proxy |
 
-### User
-
-The container starts as root and at once switches to the owner of the data directory. To use a
-bind mount instead of the volume, create the directory as your own user first, and the server
-runs as you:
-
-```sh
-mkdir -p data
-```
-
-then use `./data:/data` in `compose.yaml`. If the directory belongs to root, for example because
-Docker created it, the server changes its owner to `10001:10001` and runs as that user.
-
-To choose the user and group yourself, set them in `compose.yaml`. That user must be able to
-write to the data directory:
+**Your own certificate.** The server uses `tls-cert.pem` and `tls-key.pem` in the data
+directory if both are there. Mount your own in PEM format, the certificate with its full chain,
+and restart the server when you replace them:
 
 ```yaml
-    user: "1000:1000"
+    volumes:
+      - data:/data
+      - ./tls-cert.pem:/data/tls-cert.pem:ro
+      - ./tls-key.pem:/data/tls-key.pem:ro
 ```
 
-## Manage
+The owner of the data directory must be able to read both files. With the volume above that
+is user ID 10001. With a certificate from a public CA, the browser and the app connect without
+asking.
 
-**Log out a PC or change the password:** use the web page.
+**Reverse proxy.** If a proxy does HTTPS and forwards plain HTTP to the server, set
+`TBT_SYNC_TLS: "off"` under `environment`, with the quotes. Traffic to the server itself is
+then not encrypted, so make sure only the proxy can reach its port.
 
-**Reset a forgotten password:** run the commands below and create a new login on the web page
-with the setup code. This logs out every PC, synced data stays.
+## Upgrade from 0.3.0 or older
 
-```sh
-docker compose up -d
-docker compose exec tokenburntrack-server /tbt-sync-server reset-login
-```
+These versions used plain HTTP. If a reverse proxy already does HTTPS for you, set
+`TBT_SYNC_TLS: "off"` before you update the server; the other steps do not apply. Otherwise:
 
-**Back up:** run `docker compose stop`, copy the `data` volume, then run `docker compose start`.
-
-**Update:** back up, get the new code and run `docker compose up -d --build`, or pull the new
-prebuilt image. Stored data is migrated on start. An older server cannot open migrated data.
+1. Update the app on every PC.
+2. Update the server.
+3. Reload open browser tabs of the server and check the fingerprint as described in
+   [Run](#run).
+4. Change your password on the web page. The old one was sent unencrypted. This also ends the
+   tokens of all PCs.
+5. On every PC, disconnect in the app and connect again with `https://` and the same device
+   name.
 
 ## What is stored
 
 - Sessions: title, project path, git branch, times
 - Usage of each API call: time, provider, model, token counts, reported cost
 - Message metadata, and message text only if a client sends previews
+
+The data directory also holds the certificate and its key. Back up the whole directory: without
+`tls-cert.pem` and `tls-key.pem` a restored server makes a new certificate, and every PC must
+disconnect and connect again.
 
 The data is not encrypted on disk, so whoever runs the server can read it. New database files
 have mode 0660, readable and writable only by their owner and group. To give the group access
@@ -138,4 +102,5 @@ TBT_SYNC_DATA=./data TBT_SYNC_ADDR=127.0.0.1:12847 SETUP_CODE=dev-code cargo run
 
 ## License
 
-GPL-3.0-or-later, like TokenBurnTrack. See [LICENSE](LICENSE).
+AGPL-3.0-or-later. See [LICENSE](LICENSE). If you let others use a modified version over a network,
+point the "Source code" link in `web/index.html` to your source.

@@ -1,10 +1,11 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::uri::Authority;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router, middleware};
@@ -465,6 +466,48 @@ pub fn router(app: App) -> Router {
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(RequestDecompressionLayer::new())
         .layer(CompressionLayer::new())
+        .layer(middleware::map_response(security_headers))
+        .with_state(app)
+}
+
+const PROXY_HEADERS: [&str; 3] = ["x-forwarded-for", "x-forwarded-proto", "forwarded"];
+
+async fn redirect(uri: Uri, headers: HeaderMap) -> Result<Response, ApiError> {
+    static LOGGED: Once = Once::new();
+    if PROXY_HEADERS.iter().any(|name| headers.contains_key(*name)) {
+        let message = "a reverse proxy forwards plain HTTP to this server, \
+                       set TBT_SYNC_TLS=off on the server";
+        LOGGED.call_once(|| eprintln!("error: {message}"));
+        return Err(ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "proxy_needs_tls_off",
+            message,
+        ));
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| Authority::try_from(v.as_bytes()).ok())
+        .filter(|host| !host.host().is_empty() && !host.as_str().contains('@'))
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "missing or invalid Host header",
+            )
+        })?;
+    let path = uri.path_and_query().map_or("/", |p| p.as_str());
+    let location = format!("https://{host}{path}");
+    Ok((
+        StatusCode::TEMPORARY_REDIRECT,
+        [(header::LOCATION, location)],
+    )
+        .into_response())
+}
+
+pub fn redirect_router(app: App) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .fallback(redirect)
         .layer(middleware::map_response(security_headers))
         .with_state(app)
 }
