@@ -12,6 +12,7 @@ use crate::model::{Push, Session};
 
 pub const DB_FILE: &str = "sync.sqlite";
 const WEB_SESSION: SignedDuration = SignedDuration::from_hours(12);
+pub const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// `record.seq` is AUTOINCREMENT, so a number is never used twice. A changed record is
 /// stored again under a new number, which puts it in front of every client's cursor.
@@ -418,9 +419,12 @@ impl Db {
         )?;
         let mut rows = stmt.query(params![since, limit as i64 + 1])?;
         let mut records = Vec::new();
+        let mut bytes = 0;
         let mut has_more = false;
         while let Some(r) = rows.next()? {
-            if records.len() == limit {
+            let data: String = r.get(3)?;
+            bytes += data.len();
+            if records.len() == limit || (bytes > MAX_PAGE_BYTES && !records.is_empty()) {
                 has_more = true;
                 break;
             }
@@ -428,7 +432,7 @@ impl Db {
                 seq: r.get(0)?,
                 kind: r.get(1)?,
                 device: r.get(2)?,
-                data: RawValue::from_string(r.get(3)?)?,
+                data: RawValue::from_string(data)?,
             });
         }
         Ok(Some(Changes {

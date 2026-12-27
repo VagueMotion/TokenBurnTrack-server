@@ -119,6 +119,7 @@ optional.
 - Limits: 5000 records and 16 MiB uncompressed per request, 1024 bytes per ID. IDs and
   `harness` must not be empty.
 - One invalid record rejects the whole request, and nothing from it is stored.
+- A session, event or message can have at most 1 MiB of JSON. Skip a larger one.
 - After a timeout or lost connection, send the same request again. Mark records as pushed
   only after a 200.
 - Push only data this PC read itself, never data it pulled. Push a session again only when
@@ -144,6 +145,10 @@ optional.
 
 `kind` is `session`, `event` or `message`. `data` is the whole object in the form used by
 push (shortened here). `device` is the PC that sent the record first.
+
+A page ends after `limit` records or before the record that would take it over 16 MiB of
+`data`, whichever comes first. It always has at least one record if there is any left, so a
+page with fewer than `limit` records is not a sign of the end. Only `has_more` is.
 
 1. If `server_id` differs from the stored one, discard the page and start a full sync.
 2. Store the records and `next` in one local transaction.

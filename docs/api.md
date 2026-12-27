@@ -30,7 +30,8 @@ After 10 failed logins or setup codes in a minute, further attempts get 429 with
 login without `device` gives a 12-hour browser token that can read but not push.
 
 **Push.** At most 5000 records and 16 MiB (uncompressed) per request. A request is stored
-completely or not at all, and can be repeated safely.
+completely or not at all, and can be repeated safely. A session, event or message can have
+at most 1 MiB of JSON.
 
 ```json
 {
@@ -61,7 +62,9 @@ writes them; messages also carry their `harness`. Unknown fields are ignored.
 
 **Changes.** Each record is `{"seq", "kind", "device", "data"}`, where `kind` is `session`,
 `event` or `message`, `data` is the object as pushed and `device` is the PC that sent it
-first. The answer includes the caller's own records.
+first. The answer includes the caller's own records. A page also ends at 16 MiB of `data`,
+but has at least one record if there is any left. Rely on `has_more`, not on the number of
+records.
 
 ## Rules for a client
 

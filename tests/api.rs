@@ -226,6 +226,121 @@ async fn changes_are_paged_without_gaps() {
 }
 
 #[tokio::test]
+async fn large_records_arrive_in_order_over_several_pages() {
+    let s = Server::ready().await;
+    let token = s.login(Some("pc")).await;
+    let keys: Vec<String> = (0..40).map(|i| format!("e{i}")).collect();
+    for part in keys.chunks(10) {
+        let events: Vec<Value> = part
+            .iter()
+            .map(|key| {
+                let mut e = event(key);
+                e["raw"] = json!("x".repeat(1_000_000));
+                e
+            })
+            .collect();
+        let (status, body) = s
+            .call("POST", "push", &token, json!({"events": events}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let (mut since, mut arrived, mut pages) = (0, Vec::new(), Vec::new());
+    loop {
+        let page = s.changes(&token, &format!("since={since}")).await;
+        let records = page["records"].as_array().unwrap();
+        for r in records {
+            arrived.push(r["data"]["dedup_key"].as_str().unwrap().to_owned());
+        }
+        pages.push(records.len());
+        since = page["next"].as_i64().unwrap();
+        if page["has_more"] == false {
+            break;
+        }
+    }
+    assert_eq!(arrived, keys);
+    assert_eq!(pages, [16, 16, 8]);
+}
+
+#[tokio::test]
+async fn an_oversized_stored_record_is_served_alone() {
+    let s = Server::ready().await;
+    let token = s.login(Some("pc")).await;
+    let push = async |key: &str| {
+        let (status, _) = s
+            .call("POST", "push", &token, json!({"events": [event(key)]}))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    };
+    push("before").await;
+    let mut large = event("large");
+    large["raw"] = json!("x".repeat(tbt_sync_server::db::MAX_PAGE_BYTES));
+    rusqlite::Connection::open(s.dir.path().join(tbt_sync_server::db::DB_FILE))
+        .unwrap()
+        .execute(
+            "INSERT INTO record(kind, harness, parent, key, device_id, data)
+             SELECT 'event', 'claude_code', '', 'large', id, ?1 FROM device",
+            [large.to_string()],
+        )
+        .unwrap();
+    push("after").await;
+
+    let mut since = 0;
+    for (key, has_more) in [("before", true), ("large", true), ("after", false)] {
+        let page = s.changes(&token, &format!("since={since}")).await;
+        let records = page["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1, "{key}");
+        assert_eq!(records[0]["data"]["dedup_key"], key);
+        assert_eq!(page["has_more"], has_more, "{key}");
+        since = page["next"].as_i64().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn records_over_the_size_limit_are_refused() {
+    let s = Server::ready().await;
+    let token = s.login(Some("pc")).await;
+    let message = json!({
+        "harness": "claude_code", "session_ext_id": "s1", "key": "m1",
+        "ts": "2026-11-23T10:15:00Z", "role": "assistant", "kind": null,
+        "tool_name": null, "preview": null, "event_dedup_key": null
+    });
+    let sized = |record: &Value, field: &str, bytes: usize| {
+        let mut record = record.clone();
+        record[field] = json!("");
+        let rest = record.to_string().len();
+        record[field] = json!("x".repeat(bytes - rest));
+        record
+    };
+    let limit = tbt_sync_server::model::MAX_RECORD_BYTES;
+    let records = [
+        (
+            "sessions",
+            "title",
+            session(None, "2026-11-23T10:00:00Z", None),
+        ),
+        ("events", "raw", event("e1")),
+        ("messages", "preview", message),
+    ];
+    for (list, field, record) in &records {
+        let mut batch = json!({"sessions": [], "events": [event("other")], "messages": []});
+        batch[*list] = json!([record, sized(record, field, limit + 1)]);
+        let (status, body) = s.call("POST", "push", &token, batch).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "invalid");
+        let text = body["error"]["message"].as_str().unwrap();
+        assert!(text.starts_with(&format!("{list}[1] ")), "{text}");
+    }
+    assert_eq!(s.changes(&token, "").await["records"], json!([]));
+
+    for (list, field, record) in &records {
+        let batch = json!({*list: [sized(record, field, limit)]});
+        let (status, body) = s.call("POST", "push", &token, batch).await;
+        assert_eq!((status, &body[*list]), (StatusCode::OK, &json!(1)));
+    }
+}
+
+#[tokio::test]
 async fn changed_sessions_are_merged_and_sent_again() {
     let s = Server::ready().await;
     let a = s.login(Some("a")).await;
