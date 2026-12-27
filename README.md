@@ -81,10 +81,10 @@ Add these under `tokenburntrack-server:`. The `compose.yaml` in this repository 
 
 ## What is stored
 
-Sessions (title, project path, git branch, times), one record per API call (time, provider,
-model, token counts, reported cost) and message metadata. Message text is stored only if a
-client sends previews. The data is not encrypted on disk, so whoever runs the server can
-read it.
+Sessions (title, project path, git branch, times), the usage of each API call (time,
+provider, model, token counts, reported cost) and message metadata. Message text is stored
+only if a client sends previews. The data is not encrypted on disk, so whoever runs the
+server can read it.
 
 ## Develop
 

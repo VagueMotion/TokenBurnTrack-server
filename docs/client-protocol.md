@@ -234,7 +234,7 @@ cache read tokens of all events.
 
 - If a session is continued separately on two PCs, other PCs show only the larger copy. A PC
   that read the session shows its own.
-- If a local database is deleted and read again, that usage has the time of the new read.
+- If a local database is deleted and read again, that usage can get the time of the new read.
 - The first `usage` record replaces the old events even if it is smaller. Usage of the same
   session that only a PC that is gone had read is lost.
 - A session over 16 MiB is not synced.

@@ -577,12 +577,11 @@ async fn pages_end_at_the_size_limit() {
         let (status, _) = s.call("POST", "push", &token, batch).await;
         assert_eq!(status, StatusCode::OK);
     }
-    // Stored with its missing fields as null, this record is larger than a page.
-    let mut short = grok("s4", "e", 1);
+    let mut without_nulls = grok("s4", "e", 1);
     for field in ["reported_cost", "project_path", "git_branch", "raw"] {
-        short.as_object_mut().unwrap().remove(field);
+        without_nulls.as_object_mut().unwrap().remove(field);
     }
-    let batch = json!({"usage": [usage("s4", &vec![short; 58_000])]});
+    let batch = json!({"usage": [usage("s4", &vec![without_nulls; 58_000])]});
     let (status, body) = s.call("POST", "push", &token, batch).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     s.call("POST", "push", &token, json!({"events": [event("last")]}))
