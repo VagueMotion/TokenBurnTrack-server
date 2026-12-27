@@ -179,25 +179,6 @@ impl Db {
             .optional()?)
     }
 
-    /// Replaces the setup code. Only its hash is stored.
-    pub fn new_setup_code(&mut self) -> anyhow::Result<String> {
-        let code = auth::new_setup_code()?;
-        self.conn.execute(
-            "INSERT INTO meta(key, value) VALUES ('setup_code', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [auth::hash_secret(&code)],
-        )?;
-        Ok(code)
-    }
-
-    pub fn setup_code_matches(&self, code: &str) -> anyhow::Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'setup_code' AND value = ?1)",
-            [auth::hash_secret(code.trim())],
-            |r| r.get(0),
-        )?)
-    }
-
     /// Returns false when an account already exists.
     pub fn create_account(&mut self, username: &str, password_hash: &str) -> anyhow::Result<bool> {
         let tx = self.write()?;

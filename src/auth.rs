@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 pub const MIN_PASSWORD_CHARS: usize = 8;
 pub const MAX_PASSWORD_BYTES: usize = 1024;
+const MIN_SETUP_CODE_CHARS: usize = 8;
 const MAX_FAILURES: u32 = 10;
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -38,16 +39,22 @@ pub fn new_token() -> anyhow::Result<String> {
     Ok(format!("tbts_{}", random_hex(32)?))
 }
 
-/// Typed by hand from the container log, so short; the failure limit covers guessing.
-pub fn new_setup_code() -> anyhow::Result<String> {
-    random_hex(6)
+pub fn parse_setup_code(value: &str) -> anyhow::Result<Option<&str>> {
+    let code = value.trim();
+    if code.is_empty() {
+        return Ok(None);
+    }
+    if code.chars().count() < MIN_SETUP_CODE_CHARS {
+        anyhow::bail!("TBT_SYNC_SETUP_CODE needs at least {MIN_SETUP_CODE_CHARS} characters");
+    }
+    Ok(Some(code))
 }
 
 pub fn new_server_id() -> anyhow::Result<String> {
     random_hex(16)
 }
 
-/// Tokens and setup codes are random, so a plain hash is enough to store them.
+/// Tokens are random, so a plain hash is enough to store them.
 pub fn hash_secret(secret: &str) -> String {
     hex(&Sha256::digest(secret.as_bytes()))
 }
@@ -94,6 +101,17 @@ mod tests {
         assert!(verify_password("correct horse", &hash));
         assert!(!verify_password("wrong horse", &hash));
         assert!(!verify_password("correct horse", "not a hash"));
+    }
+
+    #[test]
+    fn setup_code_is_trimmed_and_long_enough() {
+        for unset in ["", "   ", "\t\n"] {
+            assert_eq!(parse_setup_code(unset).unwrap(), None);
+        }
+        assert_eq!(parse_setup_code(" 12345678\n").unwrap(), Some("12345678"));
+        let err = parse_setup_code(" secret7 ").unwrap_err().to_string();
+        assert!(err.contains("TBT_SYNC_SETUP_CODE"), "{err}");
+        assert!(!err.contains("secret7"), "{err}");
     }
 
     #[test]

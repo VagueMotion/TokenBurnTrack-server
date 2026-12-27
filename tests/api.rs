@@ -11,28 +11,30 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse";
+const SETUP_CODE: &str = "0123456789abcdef";
 
 struct Server {
     app: Router,
-    code: String,
     dir: TempDir,
 }
 
 impl Server {
     fn new() -> Server {
+        Server::with_setup_code(Some(SETUP_CODE))
+    }
+
+    fn with_setup_code(code: Option<&str>) -> Server {
         let dir = tempfile::tempdir().unwrap();
-        let mut db = Db::open(dir.path()).unwrap();
-        let code = db.new_setup_code().unwrap();
+        let db = Db::open(dir.path()).unwrap();
         Server {
-            app: router(App::new(db)),
-            code,
+            app: router(App::new(db, code)),
             dir,
         }
     }
 
     async fn ready() -> Server {
         let s = Server::new();
-        assert_eq!(s.setup(&s.code, PASSWORD).await.0, StatusCode::CREATED);
+        assert_eq!(s.setup(SETUP_CODE, PASSWORD).await.0, StatusCode::CREATED);
         s
     }
 
@@ -111,17 +113,44 @@ async fn first_run_creates_one_login() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"]["code"], "setup_required");
 
-    assert_eq!(s.setup("wrong", PASSWORD).await.0, StatusCode::UNAUTHORIZED);
+    for wrong in ["wrong", "", "0123456789abcdeF"] {
+        let (status, body) = s.setup(wrong, PASSWORD).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "bad_setup_code");
+    }
     assert_eq!(
-        s.setup(&s.code, "short").await.0,
+        s.setup(SETUP_CODE, "short").await.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    assert_eq!(s.setup(&s.code, PASSWORD).await.0, StatusCode::CREATED);
-    assert_eq!(s.setup(&s.code, PASSWORD).await.0, StatusCode::CONFLICT);
+    assert_eq!(s.setup(SETUP_CODE, PASSWORD).await.0, StatusCode::CREATED);
+    assert_eq!(s.setup(SETUP_CODE, PASSWORD).await.0, StatusCode::CONFLICT);
 
     let (_, info) = s.call("GET", "info", "", Value::Null).await;
     assert_eq!(info["setup_required"], false);
     s.login(None).await;
+}
+
+#[tokio::test]
+async fn setup_needs_a_configured_code() {
+    let s = Server::with_setup_code(None);
+    for code in ["", " ", SETUP_CODE] {
+        let (status, body) = s.setup(code, PASSWORD).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "bad_setup_code");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains("TBT_SYNC_SETUP_CODE"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn wrong_setup_codes_are_limited() {
+    let s = Server::new();
+    for _ in 0..10 {
+        let (status, _) = s.setup("wrong", PASSWORD).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, _) = s.setup(SETUP_CODE, PASSWORD).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]
@@ -348,11 +377,10 @@ async fn reset_login_keeps_data_and_works_while_running() {
 
     let mut other = Db::open(s.dir.path()).unwrap();
     other.reset_account().unwrap();
-    let code = other.new_setup_code().unwrap();
 
     let (status, _) = s.call("GET", "status", &token, Value::Null).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(s.setup(&code, PASSWORD).await.0, StatusCode::CREATED);
+    assert_eq!(s.setup(SETUP_CODE, PASSWORD).await.0, StatusCode::CREATED);
     let token = s.login(Some("pc")).await;
     assert_eq!(
         s.changes(&token, "").await["records"]
