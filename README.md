@@ -15,6 +15,17 @@ docker compose up -d --build
 docker compose logs
 ```
 
+This builds the image from source. To use the prebuilt one (amd64), which GitHub Actions
+publishes on every push to the `release` branch:
+
+```sh
+docker login ghcr.io
+docker compose pull
+docker compose up -d
+```
+
+The login needs a GitHub token with `read:packages` while the package is private.
+
 The log shows a **setup code**. Open `http://<server>:8080`, enter the code and choose your
 username and password. The code works once.
 
