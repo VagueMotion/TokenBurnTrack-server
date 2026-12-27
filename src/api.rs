@@ -18,7 +18,7 @@ use crate::auth::{self, AttemptLimit};
 use crate::db::{Changes, Db, Identity, Pushed, Status};
 use crate::model::Push;
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// Applies to the decompressed body.
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
 pub const MAX_PUSH_RECORDS: usize = 5000;
@@ -33,14 +33,16 @@ pub struct App {
     db: Arc<Mutex<Db>>,
     attempts: Arc<AttemptLimit>,
     hashing: Arc<Semaphore>,
+    setup_code_hash: String,
 }
 
 impl App {
-    pub fn new(db: Db) -> App {
+    pub fn new(db: Db, setup_code: &str) -> App {
         App {
             db: Arc::new(Mutex::new(db)),
             attempts: Arc::default(),
             hashing: Arc::new(Semaphore::new(PARALLEL_HASHES)),
+            setup_code_hash: auth::hash_secret(setup_code),
         }
     }
 
@@ -268,12 +270,11 @@ async fn setup(
         return Err(exists());
     }
     app.begin_attempt()?;
-    let code = req.setup_code;
-    if !app.db(move |db| db.setup_code_matches(&code)).await? {
+    if auth::hash_secret(req.setup_code.trim()) != app.setup_code_hash {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "bad_setup_code",
-            "wrong setup code, see the server log",
+            "wrong setup code, it must match SETUP_CODE on the server",
         ));
     }
     app.attempts.succeeded();

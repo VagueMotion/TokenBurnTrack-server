@@ -1,10 +1,11 @@
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use tbt_sync_server::api::{self, App};
+use tbt_sync_server::auth;
 use tbt_sync_server::db::Db;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -16,23 +17,26 @@ const USAGE: &str = "usage: tbt-sync-server [serve | healthcheck | reset-login]
   reset-login  remove the login and sign out every device; synced data stays
 
 environment:
-  TBT_SYNC_ADDR  listen address [default: 0.0.0.0:8080]
-  TBT_SYNC_DATA  data directory [default: /data]";
+  TBT_SYNC_ADDR  listen address [default: 0.0.0.0:12847]
+  TBT_SYNC_DATA  data directory [default: /data]
+  SETUP_CODE     needed to create the login, at least 8 characters [default: setup-TBT]";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let addr: SocketAddr = env("TBT_SYNC_ADDR", "0.0.0.0:8080")
+    let addr: SocketAddr = env("TBT_SYNC_ADDR", "0.0.0.0:12847")
         .parse()
-        .context("TBT_SYNC_ADDR must look like 0.0.0.0:8080")?;
+        .context("TBT_SYNC_ADDR must look like 0.0.0.0:12847")?;
     let data = PathBuf::from(env("TBT_SYNC_DATA", "/data"));
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["serve"] => serve(addr, data),
-        ["healthcheck"] => healthcheck(addr.port()),
+        ["healthcheck"] => healthcheck(addr),
         ["reset-login"] => {
+            let code = setup_code()?;
             let mut db = Db::open(&data)?;
             db.reset_account()?;
             println!("Login removed. Synced data was kept.");
-            print_setup_code(&mut db)
+            print_setup_hint(&code);
+            Ok(())
         }
         ["-h" | "--help" | "help"] => {
             println!("{USAGE}");
@@ -49,15 +53,23 @@ fn env(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
-fn print_setup_code(db: &mut Db) -> anyhow::Result<()> {
+fn setup_code() -> anyhow::Result<String> {
+    Ok(auth::parse_setup_code(&env("SETUP_CODE", ""))?.to_owned())
+}
+
+fn print_setup_hint(code: &str) {
     println!("Open the server in a browser and create your login.");
-    println!("Setup code: {}", db.new_setup_code()?);
-    Ok(())
+    if code == auth::DEFAULT_SETUP_CODE {
+        println!("The setup code is the default, {code}. Set SETUP_CODE to use your own.");
+    } else {
+        println!("The setup code is the value of SETUP_CODE.");
+    }
 }
 
 #[tokio::main]
 async fn serve(addr: SocketAddr, data: PathBuf) -> anyhow::Result<()> {
-    let mut db = Db::open(&data)?;
+    let code = setup_code()?;
+    let db = Db::open(&data)?;
     // As PID 1 in a container, a signal without a handler is ignored.
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
@@ -70,9 +82,9 @@ async fn serve(addr: SocketAddr, data: PathBuf) -> anyhow::Result<()> {
         data.display()
     );
     if db.account()?.is_none() {
-        print_setup_code(&mut db)?;
+        print_setup_hint(&code);
     }
-    axum::serve(listener, api::router(App::new(db)))
+    axum::serve(listener, api::router(App::new(db, &code)))
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = term.recv() => {}
@@ -85,9 +97,17 @@ async fn serve(addr: SocketAddr, data: PathBuf) -> anyhow::Result<()> {
 }
 
 /// The image has no shell or curl, so the binary checks itself.
-fn healthcheck(port: u16) -> anyhow::Result<()> {
+fn healthcheck(addr: SocketAddr) -> anyhow::Result<()> {
     let timeout = Duration::from_secs(3);
-    let mut conn = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), timeout)?;
+    let mut result = Err(anyhow!("no address to check"));
+    for target in healthcheck_targets(addr) {
+        result = TcpStream::connect_timeout(&target, timeout)
+            .with_context(|| format!("cannot connect to {target}"));
+        if result.is_ok() {
+            break;
+        }
+    }
+    let mut conn = result?;
     conn.set_read_timeout(Some(timeout))?;
     conn.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
     let mut reply = String::new();
@@ -96,4 +116,38 @@ fn healthcheck(port: u16) -> anyhow::Result<()> {
         bail!("unhealthy: {}", reply.lines().next().unwrap_or("no reply"));
     }
     Ok(())
+}
+
+fn healthcheck_targets(addr: SocketAddr) -> Vec<SocketAddr> {
+    let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, addr.port()));
+    let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, addr.port()));
+    match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => vec![v4],
+        IpAddr::V6(ip) if ip.is_unspecified() => vec![v6, v4],
+        _ => vec![addr],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn targets(addr: &str) -> Vec<String> {
+        healthcheck_targets(addr.parse().unwrap())
+            .iter()
+            .map(SocketAddr::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn healthcheck_uses_loopback_for_unspecified_addresses() {
+        assert_eq!(targets("0.0.0.0:12847"), ["127.0.0.1:12847"]);
+        assert_eq!(targets("[::]:12847"), ["[::1]:12847", "127.0.0.1:12847"]);
+    }
+
+    #[test]
+    fn healthcheck_uses_a_specific_address_as_it_is() {
+        assert_eq!(targets("192.0.2.7:8080"), ["192.0.2.7:8080"]);
+        assert_eq!(targets("[2001:db8::7]:8080"), ["[2001:db8::7]:8080"]);
+    }
 }

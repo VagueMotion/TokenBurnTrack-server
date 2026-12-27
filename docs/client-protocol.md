@@ -24,6 +24,8 @@ sequenceDiagram
   C->>S: POST /login (username, password, device)
   S-->>C: token
   Note over C,S: Every sync
+  C->>S: GET /info
+  S-->>C: protocol must be 2
   loop until everything new is sent
     C->>S: POST /push (up to 5000 records)
     S-->>C: how many were new or changed
@@ -40,12 +42,15 @@ sequenceDiagram
 **1. Check the server.** `GET /api/v1/info`, no token needed.
 
 ```json
-{"protocol": 1, "version": "0.1.0", "setup_required": false}
+{"protocol": 2, "version": "0.2.0", "setup_required": false}
 ```
 
-- `protocol` is not 1: stop and tell the user which side to update.
+- `protocol` is not 2: stop and tell the user which side to update.
+- Check this at the start of every sync too, before a full sync is prepared and before
+  anything is sent. A protocol 1 server ignores `usage` without an error, so the client would
+  mark data as sent that was never stored.
 - `setup_required` is true: send the user to the server's web page to create the login
-  with the setup code from the server log.
+  with the setup code from the server's `SETUP_CODE` variable, or the default `setup-TBT`.
 
 **2. Log in.** `POST /api/v1/login`
 
@@ -60,9 +65,10 @@ sequenceDiagram
 - `device` is required for a client. Without it the token expires after 12 hours and
   cannot push.
 - `device` has 1 to 64 characters and must differ on every PC. Two PCs with the same name
-  count as one device. Logging in again under an old name continues that device.
+  count as one device, and each login logs the other one out. Logging in again under an old
+  name continues that device, and its previous token stops working.
 - Store the token like a password and do not store the password. The token works until it
-  is revoked.
+  is revoked or the device logs in again.
 
 **3. Disconnect.** `POST /api/v1/logout` ends the token. Synced data stays on the server.
 
@@ -78,7 +84,7 @@ sequenceDiagram
 
 ## Push
 
-`POST /api/v1/push` sends what this PC read from its own logs. All three lists are
+`POST /api/v1/push` sends what this PC read from its own logs. All four lists are
 optional.
 
 ```json
@@ -101,12 +107,22 @@ optional.
     "harness": "claude_code", "session_ext_id": "s1", "key": "m1",
     "ts": "2026-12-27T10:15:00Z", "role": "assistant", "kind": "tool_use",
     "tool_name": "Bash", "preview": null, "event_dedup_key": "msg_1:req_1"
+  }],
+  "usage": [{
+    "harness": "grok_build", "session_ext_id": "s2",
+    "events": [{
+      "harness": "grok_build", "dedup_key": "s2:1", "session_ext_id": "s2",
+      "ts": "2026-12-27T10:15:00Z", "provider": "xai", "model": "grok-build",
+      "input_tokens": 1000, "output_tokens": 600, "cache_write_5m_tokens": 0,
+      "cache_write_1h_tokens": 0, "cache_read_tokens": 0, "reasoning_tokens": 0,
+      "reported_cost": null, "project_path": null, "git_branch": null, "raw": null
+    }]
   }]
 }
 ```
 
 ```json
-{"sessions": 1, "events": 1, "messages": 1}
+{"sessions": 1, "events": 2, "messages": 1}
 ```
 
 | Record | Recognized by | If the server already has it |
@@ -114,11 +130,15 @@ optional.
 | session | `harness`, `ext_id` | merged: new values win, `null` changes nothing, the time span only grows |
 | event | `harness`, `dedup_key` | ignored |
 | message | `harness`, `session_ext_id`, `key` | ignored |
+| usage | `harness`, `session_ext_id` | replaced as a whole if the new one is larger, see [Usage records](#usage-records) |
 
-- The answer counts only new or changed records. Zero is a success.
+- The answer counts only new or changed records. Zero is a success. `events` also counts all
+  events of the `usage` records that were stored.
 - Limits: 5000 records and 16 MiB uncompressed per request, 1024 bytes per ID. IDs and
-  `harness` must not be empty.
+  `harness` must not be empty. A `usage` record counts as one record. One that does not fit
+  in 16 MiB cannot be sent; skip it.
 - One invalid record rejects the whole request, and nothing from it is stored.
+- A session, event or message can have at most 1 MiB of JSON. Skip a larger one.
 - After a timeout or lost connection, send the same request again. Mark records as pushed
   only after a 200.
 - Push only data this PC read itself, never data it pulled. Push a session again only when
@@ -142,8 +162,13 @@ optional.
 }
 ```
 
-`kind` is `session`, `event` or `message`. `data` is the whole object in the form used by
-push (shortened here). `device` is the PC that sent the record first.
+`kind` is `session`, `event`, `message` or `usage`. `data` is the whole object in the form
+used by push (shortened here). `device` is the PC that sent the record first. For `usage` it
+is the PC that sent the stored version.
+
+A page ends after `limit` records or before the record that would take it over 16 MiB of
+`data`, whichever comes first. It always has at least one record if there is any left, so a
+page with fewer than `limit` records is not a sign of the end. Only `has_more` is.
 
 1. If `server_id` differs from the stored one, discard the page and start a full sync.
 2. Store the records and `next` in one local transaction.
@@ -155,6 +180,8 @@ What the client must handle:
 - **A session can arrive after its events and messages,** even on a later page, because a
   changed session moves to the end. Create a placeholder session and fill it in later.
 - **A session can arrive many times.** Each time it is the complete merged version.
+- **A usage record can arrive many times.** Each time it replaces the one before, see
+  [Usage records](#usage-records).
 - **`project_path` belongs to another PC.** Do not look it up on the local disk.
 
 ## Goose IDs
@@ -170,9 +197,54 @@ not correct this, so for `goose` the client must put `<machine ID>/` in front of
 When pulling, skip Goose records that start with this PC's own machine ID, or its usage is
 counted twice. Keep the prefix on records from other PCs.
 
-Zed, Hermes Agent and Grok Build can produce different events on two PCs when their data
-folder was copied between them. If this PC read a session of one of these itself, skip the
-events and messages pulled for that session, or its usage is counted twice.
+## Usage records
+
+For `zed`, `hermes_agent` and `grok_build` the client must send `usage` records and no
+`events`. All other harnesses use `events`.
+
+**Why.** The `dedup_key` of these events can depend on when the app read them. Zed and Hermes
+Agent store running totals, and the app records the growth since its last read. The last turn
+of Grok Build can still grow and then gets a new key. If the same usage is read twice, because
+the local database was deleted or the session was copied to another PC, the keys differ and
+the server would count both.
+
+**Send.** A `usage` record holds all events this PC read for one session, each with its own
+time. When one of them is new, send the whole record again, not only the new event. Every
+event must have the `harness` and `session_ext_id` of the record, and there must be at least
+one.
+
+**What the server keeps.** One record per session. The total is input, output, cache write and
+cache read tokens of all events.
+
+- No record yet: the new one is stored. The `event` records of the session that an older app
+  sent are deleted in the same transaction.
+- The new total is larger, or it is equal and the new record has more events: it replaces the
+  old one and gets a new `seq`.
+- Otherwise the new one is ignored.
+- `event` records sent later for a session with a `usage` record are ignored.
+
+**Receive.**
+
+- If this PC read the session itself, skip the `usage` record, and also the events and messages
+  pulled for that session. Otherwise its usage is counted twice.
+- If not, replace all pulled events of the session with those of the record, in the
+  transaction of the page. Never add them to what is there.
+- `event` records of these harnesses still arrive for sessions no updated PC has sent yet.
+  Store them as usual.
+
+**Limits.**
+
+- If a session is continued separately on two PCs, other PCs show only the larger copy. A PC
+  that read the session shows its own.
+- If a local database is deleted and read again, that usage can get the time of the new read.
+- The first `usage` record replaces the old events even if it is smaller. Usage of the same
+  session that only a PC that is gone had read is lost.
+- A session over 16 MiB is not synced.
+
+**Upgrade order.** Update the server first, then every PC. An old app that is already connected
+keeps running, but it does not get new usage of these harnesses until it is updated. The
+updated app must send all its `usage` records and pull from 0 once. Usage that was counted
+twice is repaired when a PC that read the session has done this.
 
 ## Full sync
 
@@ -211,5 +283,6 @@ this body; then decide by the HTTP status.
 | 500 | `internal` | keep the data and try at the next sync |
 | no answer | | keep the data and try at the next sync |
 
-A failed sync must never block the app or lose local data. A changed password or a device
-logged out on the web page shows up as `unauthorized` on the next call.
+A failed sync must never block the app or lose local data. A changed password, a device
+logged out on the web page or a new login under the same device name shows up as
+`unauthorized` on the next call.
