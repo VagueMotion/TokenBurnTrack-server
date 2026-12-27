@@ -37,7 +37,9 @@ single static binary in an empty Docker image and stores everything in one SQLit
 
 ### Prebuilt image
 
-There is an amd64 image, updated on every push to the `release` branch. While the package is
+There is an amd64 image, updated on every push to the `release` branch. If the version in
+`Cargo.toml` has no GitHub release yet, the push also creates one, tagged `v<version>`, and
+tags the image with that version. While the package is
 private, log in with a GitHub token that has `read:packages`. Replace step 2 with:
 
 ```sh
