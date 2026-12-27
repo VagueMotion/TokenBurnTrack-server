@@ -27,10 +27,9 @@ volumes:
 
 1. Open `https://<server>:12847`. The browser warns about the certificate, because the server
    made it itself.
-2. Run `docker logs tokenburntrack-server` and compare the SHA-256 fingerprint in it with the
-   one the browser shows for the certificate. Continue only if they are the same.
-3. Create your login with the setup code `setup-TBT`.
-4. In the TokenBurnTrack app, connect to the same address in *Settings → Synchronization*. The
+2. Create your login with the setup code. It is the value of `SETUP_CODE`, or `setup-TBT` if the
+   variable is not set.
+3. In the TokenBurnTrack app, connect to the same address in *Settings → Synchronization*. The
    app shows the fingerprint too. If it is the same, choose *Trust and connect*.
 
 ## Configure
