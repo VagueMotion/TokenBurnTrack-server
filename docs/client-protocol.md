@@ -50,7 +50,7 @@ sequenceDiagram
   anything is sent. A protocol 1 server ignores `usage` without an error, so the client would
   mark data as sent that was never stored.
 - `setup_required` is true: send the user to the server's web page to create the login
-  with the setup code from the server's `TBT_SYNC_SETUP_CODE`.
+  with the setup code from the server's `SETUP_CODE` variable, or the default `setup-TBT`.
 
 **2. Log in.** `POST /api/v1/login`
 

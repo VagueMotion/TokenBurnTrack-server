@@ -20,14 +20,10 @@ struct Server {
 
 impl Server {
     fn new() -> Server {
-        Server::with_setup_code(Some(SETUP_CODE))
-    }
-
-    fn with_setup_code(code: Option<&str>) -> Server {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path()).unwrap();
         Server {
-            app: router(App::new(db, code)),
+            app: router(App::new(db, SETUP_CODE)),
             dir,
         }
     }
@@ -143,6 +139,8 @@ async fn first_run_creates_one_login() {
         let (status, body) = s.setup(wrong, PASSWORD).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(body["error"]["code"], "bad_setup_code");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains("SETUP_CODE"), "{message}");
     }
     assert_eq!(
         s.setup(SETUP_CODE, "short").await.0,
@@ -154,18 +152,6 @@ async fn first_run_creates_one_login() {
     let (_, info) = s.call("GET", "info", "", Value::Null).await;
     assert_eq!(info["setup_required"], false);
     s.login(None).await;
-}
-
-#[tokio::test]
-async fn setup_needs_a_configured_code() {
-    let s = Server::with_setup_code(None);
-    for code in ["", " ", SETUP_CODE] {
-        let (status, body) = s.setup(code, PASSWORD).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(body["error"]["code"], "bad_setup_code");
-        let message = body["error"]["message"].as_str().unwrap();
-        assert!(message.contains("TBT_SYNC_SETUP_CODE"), "{message}");
-    }
 }
 
 #[tokio::test]

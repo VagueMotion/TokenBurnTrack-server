@@ -14,7 +14,7 @@
 
   <form id="setup" hidden>
     <h2>Create your login</h2>
-    <p>The setup code is the value of <code>TBT_SYNC_SETUP_CODE</code> on the server. With Docker Compose, it is in the <code>.env</code> file next to <code>compose.yaml</code>.</p>
+    <p>The setup code is the value of <code>SETUP_CODE</code> on the server. With Docker Compose, it is in the <code>.env</code> file next to <code>compose.yaml</code>. If it is not set, use the default from the README.</p>
     <label>Setup code <input name="setup_code" autocomplete="off" required></label>
     <label>Username <input name="username" autocomplete="username" maxlength="64" required></label>
     <label>Password <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>

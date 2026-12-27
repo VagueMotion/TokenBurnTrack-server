@@ -17,9 +17,9 @@ const USAGE: &str = "usage: tbt-sync-server [serve | healthcheck | reset-login]
   reset-login  remove the login and sign out every device; synced data stays
 
 environment:
-  TBT_SYNC_ADDR        listen address [default: 0.0.0.0:12847]
-  TBT_SYNC_DATA        data directory [default: /data]
-  TBT_SYNC_SETUP_CODE  needed to create the login, at least 8 characters";
+  TBT_SYNC_ADDR  listen address [default: 0.0.0.0:12847]
+  TBT_SYNC_DATA  data directory [default: /data]
+  SETUP_CODE     needed to create the login, at least 8 characters [default: setup-TBT]";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,7 +35,7 @@ fn main() -> anyhow::Result<()> {
             let mut db = Db::open(&data)?;
             db.reset_account()?;
             println!("Login removed. Synced data was kept.");
-            print_setup_hint(code.as_deref());
+            print_setup_hint(&code);
             Ok(())
         }
         ["-h" | "--help" | "help"] => {
@@ -53,17 +53,16 @@ fn env(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
-fn setup_code() -> anyhow::Result<Option<String>> {
-    let value = env("TBT_SYNC_SETUP_CODE", "");
-    Ok(auth::parse_setup_code(&value)?.map(str::to_owned))
+fn setup_code() -> anyhow::Result<String> {
+    Ok(auth::parse_setup_code(&env("SETUP_CODE", ""))?.to_owned())
 }
 
-fn print_setup_hint(code: Option<&str>) {
-    if code.is_some() {
-        println!("Open the server in a browser and create your login.");
-        println!("The setup code is the value of TBT_SYNC_SETUP_CODE.");
+fn print_setup_hint(code: &str) {
+    println!("Open the server in a browser and create your login.");
+    if code == auth::DEFAULT_SETUP_CODE {
+        println!("The setup code is the default, {code}. Set SETUP_CODE to use your own.");
     } else {
-        println!("To create a login, start the server with TBT_SYNC_SETUP_CODE set.");
+        println!("The setup code is the value of SETUP_CODE.");
     }
 }
 
@@ -83,9 +82,9 @@ async fn serve(addr: SocketAddr, data: PathBuf) -> anyhow::Result<()> {
         data.display()
     );
     if db.account()?.is_none() {
-        print_setup_hint(code.as_deref());
+        print_setup_hint(&code);
     }
-    axum::serve(listener, api::router(App::new(db, code.as_deref())))
+    axum::serve(listener, api::router(App::new(db, &code)))
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = term.recv() => {}

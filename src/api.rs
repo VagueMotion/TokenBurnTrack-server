@@ -33,16 +33,16 @@ pub struct App {
     db: Arc<Mutex<Db>>,
     attempts: Arc<AttemptLimit>,
     hashing: Arc<Semaphore>,
-    setup_code_hash: Option<String>,
+    setup_code_hash: String,
 }
 
 impl App {
-    pub fn new(db: Db, setup_code: Option<&str>) -> App {
+    pub fn new(db: Db, setup_code: &str) -> App {
         App {
             db: Arc::new(Mutex::new(db)),
             attempts: Arc::default(),
             hashing: Arc::new(Semaphore::new(PARALLEL_HASHES)),
-            setup_code_hash: setup_code.map(auth::hash_secret),
+            setup_code_hash: auth::hash_secret(setup_code),
         }
     }
 
@@ -270,16 +270,11 @@ async fn setup(
         return Err(exists());
     }
     app.begin_attempt()?;
-    let bad_code =
-        |message: &str| ApiError::new(StatusCode::UNAUTHORIZED, "bad_setup_code", message);
-    let Some(code_hash) = &app.setup_code_hash else {
-        return Err(bad_code(
-            "the server has no setup code, start it with TBT_SYNC_SETUP_CODE set",
-        ));
-    };
-    if auth::hash_secret(req.setup_code.trim()) != *code_hash {
-        return Err(bad_code(
-            "wrong setup code, it must match TBT_SYNC_SETUP_CODE on the server",
+    if auth::hash_secret(req.setup_code.trim()) != app.setup_code_hash {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "bad_setup_code",
+            "wrong setup code, it must match SETUP_CODE on the server",
         ));
     }
     app.attempts.succeeded();

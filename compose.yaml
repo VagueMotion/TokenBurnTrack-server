@@ -7,7 +7,7 @@ services:
     ports:
       - "12847:12847"
     environment:
-      TBT_SYNC_SETUP_CODE: ${TBT_SYNC_SETUP_CODE:-}
+      SETUP_CODE: ${SETUP_CODE:-}
     volumes:
       - data:/data
     read_only: true
