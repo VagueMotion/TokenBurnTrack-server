@@ -1,3 +1,5 @@
+mod user;
+
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -28,10 +30,14 @@ fn main() -> anyhow::Result<()> {
         .context("TBT_SYNC_ADDR must look like 0.0.0.0:12847")?;
     let data = PathBuf::from(env("TBT_SYNC_DATA", "/data"));
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] | ["serve"] => serve(addr, data),
+        [] | ["serve"] => {
+            user::drop_root(&data)?;
+            serve(addr, data)
+        }
         ["healthcheck"] => healthcheck(addr),
         ["reset-login"] => {
             let code = setup_code()?;
+            user::drop_root(&data)?;
             let mut db = Db::open(&data)?;
             db.reset_account()?;
             println!("Login removed. Synced data was kept.");

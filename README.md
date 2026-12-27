@@ -64,7 +64,6 @@ services:
     volumes:
       - data:/data
     read_only: true
-    cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
 volumes:
@@ -79,8 +78,25 @@ volumes:
 | `TBT_SYNC_ADDR` | `0.0.0.0:12847` | listen address |
 | `TBT_SYNC_DATA` | `/data` | data directory |
 
-To use a bind mount instead of the volume, first run `chown 10001:10001` on the directory, as
-the container runs as that user.
+### User
+
+The container starts as root and at once switches to the owner of the data directory. To use a
+bind mount instead of the volume, create the directory as your own user first, and the server
+runs as you:
+
+```sh
+mkdir -p data
+```
+
+then use `./data:/data` in `compose.yaml`. If the directory belongs to root, for example because
+Docker created it, the server changes its owner to `10001:10001` and runs as that user.
+
+To choose the user and group yourself, set them in `compose.yaml`. That user must be able to
+write to the data directory:
+
+```yaml
+    user: "1000:1000"
+```
 
 ## Manage
 

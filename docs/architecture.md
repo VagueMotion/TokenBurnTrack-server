@@ -11,7 +11,7 @@ flowchart LR
 
   P["Reverse proxy<br/>HTTPS (recommended)"]
 
-  subgraph box["Docker container: scratch image, non-root, read-only"]
+  subgraph box["Docker container: scratch image, drops root, read-only"]
     direction TB
     R["<b>HTTP API</b> (axum)<br/>gzip, 16 MiB body limit"]
     U["<b>Auth</b><br/>Argon2id password,<br/>token per device, attempt limit"]
