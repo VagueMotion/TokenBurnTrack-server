@@ -13,7 +13,8 @@ single static binary in an empty Docker image, stores everything in one SQLite f
 Create a random **setup code**, which you need to create your login, and start the server:
 
 ```sh
-echo "TBT_SYNC_SETUP_CODE=$(openssl rand -hex 8)" >> .env
+printf '\nTBT_SYNC_SETUP_CODE=%s\n' "$(openssl rand -hex 8)" >> .env
+chmod 600 .env
 docker compose up -d --build
 ```
 
@@ -79,7 +80,7 @@ Add these under `tokenburntrack-server:`. The `compose.yaml` in this repository 
 - **Update:** back up, then run `docker compose up -d --build` with the new code. Stored
   data is migrated on start. An older server cannot open migrated data.
 - **Bind mount instead of a volume:** the container runs as user 10001, so run
-  `chown 10001:10001` on the directory first.
+  `chown 10001:10001` on the directory first, and `chmod 2770` to give the group access.
 
 | Variable | Default | |
 |---|---|---|
@@ -92,8 +93,11 @@ Add these under `tokenburntrack-server:`. The `compose.yaml` in this repository 
 Sessions (title, project path, git branch, times), one record per API call (time, provider,
 model, token counts, reported cost) and message metadata. Message text is stored only if a
 client sends previews. The data is not encrypted on disk, so whoever runs the server can
-read it. Only the owner and group of the database files can read and write them (mode 0660);
-if the data directory already exists, run `chmod 2770` on it to give the group access too.
+read it.
+
+New database files have mode 0660, so only their owner and group can read and write them. To
+give the group access to an existing data directory, run `chmod 2770` on it and `chmod 660` on
+the `sync.sqlite*` files in it.
 
 ## Develop
 

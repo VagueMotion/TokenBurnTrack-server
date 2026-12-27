@@ -26,7 +26,8 @@ version do not change.
   1 MiB with the existing 422 `invalid`. Each session, event and message is checked by
   itself. The limit must not cover the `usage` records of `fix/sync-double-usage`, which
   hold all events of a session. The desktop client already splits such a push and skips
-  only the refused record. Larger records already stored are still served, alone on a page.
+  only the refused record. Larger records already stored are still served; one
+  over 16 MiB is alone on its page.
 - **One token per device.** `issue_token` deletes the device's old tokens in the
   transaction that adds the new one. Browser sessions are not affected. A second PC using
   the same device name now logs out the first.
@@ -40,11 +41,11 @@ version do not change.
   group must also be able to create files in the directory, and those must keep the group
   the server uses: a data directory created by the server, and `/data` in the image, get
   2770 (setgid). A directory or volume that already exists is not touched. A failed mode
-  change on an existing file is a warning, as the server may not own it.
+  change is a warning, as the server may not own the file.
 - **Setup code.** `TBT_SYNC_SETUP_CODE`, at least 8 characters after trimming. A shorter
   one stops `serve` and `reset-login` with an error, before `reset-login` changes anything.
-  Unset or empty after trimming means none: the server still starts, and says in the log
-  that the variable is needed to create a login. The code is kept in memory as a hash and no
+  Unset or empty after trimming means none, and the server still starts. While there is no
+  login, the log says that the code is the value of the variable, or that it must be set. The code is kept in memory as a hash and no
   longer written to the database; `create_account` still removes one stored by an older
   version. It works only while there is no login, so it works again after `reset-login`.
 
