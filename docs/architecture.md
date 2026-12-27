@@ -87,8 +87,8 @@ sequenceDiagram
 - **`scratch` image.** The binary is static, so the image has no shell, package manager or
   libc to patch. The binary also does its own health check.
 - **One login.** The server belongs to one person. The login is created in the browser on
-  first run, with a setup code from the log, so nobody else on the network can claim a
-  fresh server. Each PC gets its own token, which can be revoked. Only hashes of the
+  first run, with a setup code from an environment variable, so nobody else on the network
+  can claim a fresh server. Each PC gets its own token, which can be revoked. Only hashes of the
   password and tokens are stored.
 
 ## Implementation plan

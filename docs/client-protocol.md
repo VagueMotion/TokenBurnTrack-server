@@ -50,7 +50,7 @@ sequenceDiagram
   anything is sent. A protocol 1 server ignores `usage` without an error, so the client would
   mark data as sent that was never stored.
 - `setup_required` is true: send the user to the server's web page to create the login
-  with the setup code from the server log.
+  with the setup code from the server's `TBT_SYNC_SETUP_CODE`.
 
 **2. Log in.** `POST /api/v1/login`
 
@@ -65,9 +65,10 @@ sequenceDiagram
 - `device` is required for a client. Without it the token expires after 12 hours and
   cannot push.
 - `device` has 1 to 64 characters and must differ on every PC. Two PCs with the same name
-  count as one device. Logging in again under an old name continues that device.
+  count as one device, and each login logs the other one out. Logging in again under an old
+  name continues that device, and its previous token stops working.
 - Store the token like a password and do not store the password. The token works until it
-  is revoked.
+  is revoked or the device logs in again.
 
 **3. Disconnect.** `POST /api/v1/logout` ends the token. Synced data stays on the server.
 
@@ -137,6 +138,7 @@ optional.
   `harness` must not be empty. A `usage` record counts as one record. One that does not fit
   in 16 MiB cannot be sent; skip it.
 - One invalid record rejects the whole request, and nothing from it is stored.
+- A session, event or message can have at most 1 MiB of JSON. Skip a larger one.
 - After a timeout or lost connection, send the same request again. Mark records as pushed
   only after a 200.
 - Push only data this PC read itself, never data it pulled. Push a session again only when
@@ -281,5 +283,6 @@ this body; then decide by the HTTP status.
 | 500 | `internal` | keep the data and try at the next sync |
 | no answer | | keep the data and try at the next sync |
 
-A failed sync must never block the app or lose local data. A changed password or a device
-logged out on the web page shows up as `unauthorized` on the next call.
+A failed sync must never block the app or lose local data. A changed password, a device
+logged out on the web page or a new login under the same device name shows up as
+`unauthorized` on the next call.
