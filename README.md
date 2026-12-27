@@ -63,4 +63,5 @@ TBT_SYNC_DATA=./data TBT_SYNC_ADDR=127.0.0.1:12847 SETUP_CODE=dev-code cargo run
 
 ## License
 
-GPL-3.0-or-later, like TokenBurnTrack. See [LICENSE](LICENSE).
+AGPL-3.0-or-later. See [LICENSE](LICENSE). If you let others use a modified version over a network,
+point the "Source code" link in `web/index.html` to your source.
