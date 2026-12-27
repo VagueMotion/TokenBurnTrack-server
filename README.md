@@ -39,11 +39,9 @@ single static binary in an empty Docker image and stores everything in one SQLit
 
 There is an amd64 image, updated on every push to the `release` branch. If the version in
 `Cargo.toml` has no GitHub release yet, the push also creates one, tagged `v<version>`, and
-tags the image with that version. While the package is
-private, log in with a GitHub token that has `read:packages`. Replace step 2 with:
+tags the image with that version. To use it, replace step 2 with:
 
 ```sh
-docker login ghcr.io
 docker compose pull
 docker compose up -d
 ```
