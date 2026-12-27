@@ -45,7 +45,7 @@ sequenceDiagram
 
 - `protocol` is not 1: stop and tell the user which side to update.
 - `setup_required` is true: send the user to the server's web page to create the login
-  with the setup code from the server log.
+  with the setup code from the server's `TBT_SYNC_SETUP_CODE`.
 
 **2. Log in.** `POST /api/v1/login`
 
