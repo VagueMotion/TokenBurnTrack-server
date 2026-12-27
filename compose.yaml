@@ -1,6 +1,5 @@
 services:
   tokenburntrack-server:
-    build: .
     image: ghcr.io/vaguemotion/tokenburntrack-server:latest
     container_name: tokenburntrack-server
     restart: unless-stopped
